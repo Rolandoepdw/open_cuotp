@@ -1,8 +1,9 @@
 # EGM Checklist — OpenCuOTP v1
 
-> **BLUF:** Sistema completo implementado en cuatro unidades verificables: backend Go +
-> SQLite, dashboard HTMX embebido, worker Android Kotlin y despliegue Railway con
-> dispositivo real conectado. Queda pendiente la prueba de SMS real y el segundo equipo.
+> **BLUF:** Sistema completo implementado y verificado de punta a punta: backend Go +
+> SQLite, dashboard HTMX embebido, worker Android Kotlin y despliegue Railway con dos
+> dispositivos reales conectados. Prueba real de SMS, verificación, recibos y failover
+> titular→pool completados con los Redmi 15 y Redmi 8.
 
 ## Unidades de trabajo
 
@@ -71,14 +72,33 @@
       180 SMS por recarga → 11.11 CUP/SMS). SIM 2 del Redmi 15 (`+5355550000`) quedó
       configurada pero inactiva por no tener saldo; suavizado el aviso de «sin configurar»
       para no marcar SIM inactivas con número.
-- [ ] Instalar y emparejar el Redmi 8: conectado por USB (`<redmi8-adb>`, Android 10 /
-      MIUI 12.5, USB debugging activo). MIUI rechaza `adb install` y `pm install` con
-      `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user` (y `input` con
-      `INJECT_EVENTS`) hasta que el usuario active «Instalar vía USB» y «Depuración USB
-      (Ajustes de seguridad)» en Opciones de desarrollador. El APK quedó copiado en
-      `/sdcard/Download/opencuotp-1.0.0.apk` como alternativa de instalación manual.
-      Luego: emparejar, configurar su SIM 1 (`+5355550000`, con saldo) en el pool y
-      probar failover real pausando el Redmi 15.
+- [x] **Redmi 8 instalado, emparejado y operativo** (31 dic 2026): dispositivo id 2
+      (`<redmi8-adb>`, Redmi 8, Android 10 / API 29, release 1.0.0). Antes de instalar se
+      diagnosticó que las apps del teléfono se cerraban a los 1–3 s por una actualización
+      corrupta de Google Play Services (`26.36.35`, dex con `Bad checksum` y
+      `NoClassDefFoundError` en Dynamite). Se ejecutó `cmd package uninstall-system-updates`
+      y GMS volvió a la versión de fábrica `21.06.13`; MIUI también revirtió actualizaciones
+      de otras apps del sistema (Play Store, YouTube, Radio, Cuenta Xiaomi, Seguridad), sin
+      perder datos. Ajustes quedó estable y sin crashes. Play Store quedó deshabilitado
+      temporalmente (`pm disable-user --user 0 com.android.vending`) para evitar que
+      reinyecte GMS roto. El usuario activó «Instalar vía USB» y «Depuración USB (Ajustes
+      de seguridad)»; el APK se instaló por ADB confirmando el diálogo MIUI
+      (`Remember my choice` + `Install`).
+- [x] **Redmi 8 emparejado y configurado**: `POST /api/worker/pair` con código de un solo
+      uso; worker conectado por `wss://`; permisos `SEND_SMS` y `READ_PHONE_STATE`
+      concedidos y batería sin restricciones (whitelist). SIM 1 detectada (Cubacel, señal
+      4/4) configurada como `+5355550000`, activa, **Pool compartido**; SIM 2 sin SIM.
+      `/healthz` reporta `online_devices: 2`.
+- [x] **Failover real titular→pool** (31 dic 2026): con Redmi 15 pausado desde el panel,
+      `POST /v1/otp/send` (`Idempotency-Key: real-pool-test-1`) → HTTP 200 en 3.08 s,
+      `otp_d8cd1300feac9fa982a548a9`, destino `+5355550000`. El SMS salió desde la SIM 1
+      del Redmi 8 (pool), se recibió en el Redmi 8:
+      `KHouse: tu codigo es 215056. Vence en 5 min.`; recibo crudo `SENT -1`,
+      `DELIVERED -1` también en Android 10; código incorrecto → 400; correcto → 200
+      `verified:true`; estado `verified` + `delivered`; costo 2.00 saldo / 11.11 CUP
+      atribuido a Redmi 8. Redmi 15 reanudado (`Pausado` desaparece) y ambos en línea.
+      Métricas acumuladas: 2 solicitudes, 2 enviados, 2 entregados, 2 verificados,
+      100 %, 22.22 CUP / 4.00 saldo.
 
 ### 4. Despliegue
 
@@ -100,13 +120,23 @@
 
 ## Riesgos y supuestos abiertos
 
-- `[VERIFIED]` Códigos crudos de ETECSA en Redmi 15 (Android 16): `SENT -1` y
-  `DELIVERED -1` (`Activity.RESULT_OK`); la clasificación actual los acepta como éxito.
-  El Redmi 8 (Android 10/API 29) queda pendiente de instalar para verificar allí también.
-- `[⚠️ UNVERIFIED]` Arranque del FGS tras reinicio real del Redmi 15 (`BOOT_COMPLETED`)
-  bajo HyperOS/Android 16; no se reinició el equipo para no cortar el hotspot de la PC.
-  `MY_PACKAGE_REPLACED` tras reinstalar el APK tampoco arrancó el servicio solo: hubo que
-  abrir la app (que lo inicia al instante).
+- `[VERIFIED]` Códigos crudos de ETECSA: `SENT -1` y `DELIVERED -1`
+  (`Activity.RESULT_OK`) tanto en Redmi 15 (Android 16) como en Redmi 8 (Android 10 /
+  API 29); la clasificación actual los acepta como éxito en ambos.
+- `[⚠️ UNVERIFIED]` Arranque del FGS tras reinicio real (`BOOT_COMPLETED`) bajo
+  HyperOS/Android 16 (Redmi 15) y MIUI 12.5/Android 10 (Redmi 8). No se reinició el
+  Redmi 15 para no cortar el hotspot de la PC; el Redmi 8 tampoco se reinició tras
+  emparejarlo. `MY_PACKAGE_REPLACED` tras reinstalar el APK en el Redmi 15 no arrancó el
+  servicio solo: hubo que abrir la app (que lo inicia al instante). Conviene probar
+  `adb reboot` en el Redmi 8 y, si MIUI bloquea el autostart, habilitar «Inicio
+  automático» en Seguridad.
+- `[⚠️]` Redmi 8: Play Store quedó deshabilitado a propósito para impedir que
+  actualice GMS a la versión corrupta `26.36.35`. Para rehabilitarlo:
+  `adb shell pm enable com.android.vending` (o Ajustes → Apps → Play Store → Activar)
+  y desactivar la actualización automática antes de abrirlo; si GMS vuelve a fallar,
+  repetir `cmd package uninstall-system-updates` o borrar datos de Play Services.
+  Las actualizaciones revertidas de YouTube/Radio/Cuenta Xiaomi/Seguridad no afectan al
+  worker.
 - `[⚠️ UNVERIFIED]` Límite de ráfagas de SMS de Android para apps no predeterminadas y
   tope diario real de ETECSA; los límites del panel son conservadores y configurables.
 - `[⏳ ACK]` Railway Free puede dormir el servicio cuando no hay workers conectados; los
@@ -121,11 +151,14 @@
 | `.\gradlew.bat assembleDebug` | `BUILD SUCCESSFUL` |
 | `.\gradlew.bat assembleRelease` | `BUILD SUCCESSFUL`, `app-release.apk` firmado |
 | `apksigner verify` | Signer CN=OpenCuOTP Worker (release keystore local) |
-| `/healthz` Railway | `{"online_devices":1,"status":"ok",...}` |
+| `/healthz` Railway | `{"online_devices":2,"status":"ok",...}` (Redmi 15 + Redmi 8) |
 | `railway config plan` | configuración al día |
 | Redmi 15 worker | Conectado por `wss://opencuotp-production.up.railway.app/ws/worker` |
+| Redmi 8 worker | Instalado, emparejado y conectado; «Último SMS: entregado» |
 | Persistencia tras redeploy | Worker reconectado, emparejamiento conservado en volumen |
 | Revisión Goldfish | `docs/egm/review-goldfish.md`: hallazgos P1/P2 corregidos con tests |
 | Reinstalación APK release | `Success`; servicio reconecta al abrir la app (health 1 en línea) |
 | SMS real E2E | Recibido en Redmi 8; `verified` + `delivered`; 11.11 CUP / 2.00 saldo |
+| Failover titular→pool | Redmi 15 pausado, envío por SIM 1 del Redmi 8, `verified` + `delivered`, 11.11 CUP / 2.00 saldo |
+| Reparación Redmi 8 | GMS `26.36.35` corrupto → fábrica `21.06.13`; Ajustes estable, 0 crashes |
 | Aviso «sin configurar» | Desaparece tras configurar SIM 1 y SIM 2 (inactiva con número) |
