@@ -140,16 +140,23 @@ Formato de error: `{"error":"code","message":"texto", ...extras}`.
 ## Worker Android
 
 APK release firmado: `android/app/build/outputs/apk/release/app-release.apk`.
-Paquete: `com.opencuotp.worker` · `versionName 1.0.0` · `minSdk 26` · `targetSdk 36`.
+Paquete: `com.opencuotp.worker` · `versionName 1.0.1` · `minSdk 26` · `targetSdk 36`.
 
 Funcionamiento:
 
-- Servicio en primer plano (`specialUse`) + wake lock parcial + arranque tras reinicio
-  (`BOOT_COMPLETED`) mientras esté emparejado y habilitado.
+- Servicio en primer plano (`specialUse`) + wake lock parcial + arranque directo tras
+  reinicio (`LOCKED_BOOT_COMPLETED` / `BOOT_COMPLETED`) mientras esté emparejado y
+  habilitado. El pairing (SharedPreferences) y la cola (SQLite) viven en
+  almacenamiento protegido por dispositivo; el pairing de versiones anteriores se migra
+  automáticamente al primer desbloqueo.
+- En Xiaomi es obligatorio activar **Autostart** en Seguridad → Permisos → Inicio
+  automático (MIUI) o Ajustes de la app → Inicio automático en segundo plano (HyperOS);
+  sin eso MIUI bloquea el broadcast de arranque aunque el APK sea `directBootAware`.
 - WebSocket WSS con `Authorization: Bearer <device_token>`, heartbeat cada 15 s,
   reconexión con backoff exponencial + jitter y reacción a cambios de red.
-- Cola local SQLite por `attempt_id`; recupera jobs `committed` tras morir el proceso;
-  reenvía estados no sincronizados al reconectar.
+- Cola local SQLite por `attempt_id`; recupera jobs `committed` tras morir el proceso y
+  limpia `sending` huérfanos; reenvía los estados terminales de las últimas 24 h en cada
+  reconexión.
 - Envía con el `SmsManager` de la suscripción de la ranura indicada (`createForSubscriptionId`)
   y `PendingIntent` explícitos para `SENT` y `DELIVERED`. Clasifica éxito como
   `RESULT_OK (-1)` o `0`; guarda el código crudo.
@@ -168,10 +175,17 @@ Funcionamiento:
    `wss://`.
 3. Abre **OpenCuOTP Worker**, pulsa **Escanear QR** (o escribe URL y código) y **Vincular**.
 4. Concede SMS, Teléfono, Notificaciones y Cámara. Desactiva la optimización de batería
-   y, en Xiaomi, activa Autostart y «Sin restricciones»; bloquea la app en Recientes.
+   y, en Xiaomi, activa **Autostart** (Inicio automático) y «Sin restricciones»; bloquea
+   la app en Recientes. El Autostart de MIUI debe activarse en la pantalla de Seguridad
+   (el permiso `MIUIOP(10008)` puesto solo por `cmd appops` no sobrevive al reinicio).
 5. El worker se conecta y reporta las dos ranuras SIM. En el panel configura cada SIM:
    número, límite diario, intervalo, costo y app titular; actívala.
 6. Verifica en el panel que el teléfono aparece **En línea** y las SIM **Detectadas**.
+
+Si la SIM tiene PIN, tras un reinicio del teléfono el worker puede reconectar por
+`LOCKED_BOOT_COMPLETED` antes del primer desbloqueo, pero no podrá enviar SMS hasta que
+alguien introduzca el PIN de la SIM. Para recuperación totalmente desatendida, desactiva
+el PIN de la SIM (con el riesgo físico que implica) o acepta el desbloqueo manual.
 
 El servidor marca el dispositivo fuera de línea tras 30 s sin heartbeat (comprobado cada
 2 s). `POST /api/worker/pair` es el único endpoint público del worker; el WebSocket se

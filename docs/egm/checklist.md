@@ -48,14 +48,18 @@
 - [x] Proyecto Kotlin (`minSdk 26`, `targetSdk 36`, AGP 9.3.1, Kotlin 2.4.20,
       Gradle 9.5.0), release firmado con keystore local (ignorado por Git).
 - [x] Servicio foreground `specialUse` + wake lock + BootReceiver + notificación.
+- [x] v1.0.1: arranque directo (`directBootAware` en servicio y receivers,
+      `LOCKED_BOOT_COMPLETED`); `Prefs` y `JobStore` en almacenamiento protegido por
+      dispositivo con migración automática del pairing al primer desbloqueo.
 - [x] WebSocket OkHttp con Bearer, heartbeat, backoff con jitter, callback de red,
       recuperación de `committed` y re-sincronización de terminales.
 - [x] Envío dual SIM con `SmsManager` por suscripción, `SENT`/`DELIVERED` por
       `PendingIntent` explícitos, telémetro de batería/SIM/señal.
 - [x] UI: vinculación manual/QR, estado, permisos, batería/autostart, iniciar/detener,
       desvincular, actividad.
-- [x] `assembleDebug` y `assembleRelease` en verde; APK release instalado en Redmi 15
-      (Android 16 / API 36).
+- [x] `assembleDebug` y `assembleRelease` en verde; APK release 1.0.1 (versionCode 2)
+      instalado en Redmi 15 (Android 16 / API 36) y Redmi 8 (Android 10 / API 29).
+      `aapt2` confirma `directBootAware=true` y `LOCKED_BOOT_COMPLETED`.
 - [x] Emparejado real contra Railway desde datos móviles cubanos sin VPN; aparece
       «En línea», batería y 2 SIM Cubacel con señal 4/4.
 - [x] Recuperación tras `am force-stop`: `/healthz` pasó de 0 a 1 dispositivo en línea
@@ -99,6 +103,30 @@
       atribuido a Redmi 8. Redmi 15 reanudado (`Pausado` desaparece) y ambos en línea.
       Métricas acumuladas: 2 solicitudes, 2 enviados, 2 entregados, 2 verificados,
       100 %, 22.22 CUP / 4.00 saldo.
+- [x] **Actualización a v1.0.1 en ambos equipos** (31 dic 2026): `adb install -r` con
+      confirmación MIUI; el pairing migró de almacenamiento cifrado por credencial a
+      protegido por dispositivo sin re-emparejar; permisos y servicio reconectados.
+      En Redmi 8 fue necesario reactivar «Batería sin restricciones» tras la
+      reinstalación y, en ambos, habilitar **Autostart** desde Seguridad (el
+      `cmd appops set com.opencuotp.worker 10008 allow` se revirtió al reiniciar en
+      MIUI 12.5; el toggle de Seguridad sí persistió).
+- [x] **Arranque directo verificado en Redmi 8**: reinicio real con
+      `mDreamingLockscreen=true` (sin desbloquear) → `ActivityManager: Start proc ...
+      com.opencuotp.worker ... for broadcast BootReceiver` a los ~50 s, servicio
+      `isForeground=true`, `/healthz` `online_devices: 2`; `MIUIOP(10008)` quedó en
+      `allow`. No se reinició el Redmi 15 (da hotspot a la PC); su «Background
+      autostart» quedó activado.
+- [x] **E2E con v1.0.1 y bug de entrega descubierto/corregido**: con Redmi 15 pausado,
+      `Idempotency-Key: v101-pool-2` → `otp_23ae9856e32dff51d8589a4c`, HTTP 200 en
+      7.05 s, SMS desde SIM 1 del Redmi 8 hacia `+5355550000`, código recibido y
+      verificado (400 incorrecto / 200 `verified:true`), 2.00 saldo / 11.11 CUP. El
+      recibo `DELIVERED -1` llegó antes que el `SENT`; el job quedó en `sent` pese a
+      tener el recibo. Se corrigió `markSent` para reconciliar el recibo ya guardado
+      en el intento (`reconcileStoredDelivery`) y, tras redeploy, el replay del worker
+      actualizó `otp_23ae...` a `delivered`. Métricas finales: 3/3 SMS entregados
+      (100 %), 33.33 CUP / 6.00 saldo. Dos llamadas de prueba durante caídas del
+      Redmi 8 devolvieron 503 `no_device` (`v101-locked`, `v101-locked-2`) y quedaron
+      registradas como solicitudes fallidas: 5 solicitudes, 3 verificadas.
 
 ### 4. Despliegue
 
@@ -123,13 +151,21 @@
 - `[VERIFIED]` Códigos crudos de ETECSA: `SENT -1` y `DELIVERED -1`
   (`Activity.RESULT_OK`) tanto en Redmi 15 (Android 16) como en Redmi 8 (Android 10 /
   API 29); la clasificación actual los acepta como éxito en ambos.
-- `[⚠️ UNVERIFIED]` Arranque del FGS tras reinicio real (`BOOT_COMPLETED`) bajo
-  HyperOS/Android 16 (Redmi 15) y MIUI 12.5/Android 10 (Redmi 8). No se reinició el
-  Redmi 15 para no cortar el hotspot de la PC; el Redmi 8 tampoco se reinició tras
-  emparejarlo. `MY_PACKAGE_REPLACED` tras reinstalar el APK en el Redmi 15 no arrancó el
-  servicio solo: hubo que abrir la app (que lo inicia al instante). Conviene probar
-  `adb reboot` en el Redmi 8 y, si MIUI bloquea el autostart, habilitar «Inicio
-  automático» en Seguridad.
+- `[VERIFIED]` Arranque directo en Redmi 8 (Android 10): tras reinicio real, con
+  `mDreamingLockscreen=true` y sin desbloquear, `BootReceiver` arrancó `WorkerService`
+  (foreground) y `/healthz` volvió a `online_devices: 2` en ~50 s. Requiere activar
+  Autostart en Seguridad (el `cmd appops set ... 10008 allow` aislado se revirtió en
+  el siguiente arranque de MIUI 12.5; el toggle de Seguridad persistió).
+- `[⚠️]` Redmi 15 (HyperOS/Android 16): v1.0.1 y «Background autostart» activados; no
+  se reinició para no cortar el hotspot de la PC, por lo que el arranque directo en
+  HyperOS queda sin prueba de reinicio. `MY_PACKAGE_REPLACED` tras actualizar no
+  arrancó el servicio solo; hubo que abrir la app.
+- `[⚠️]` Redmi 8 es un equipo viejo que se reinicia solo de vez en cuando y tiene PIN
+  de teléfono y PIN de SIM. Tras un reinicio espontáneo el worker puede reconectar por
+  WiFi/arranque directo, pero la SIM queda PIN-locked y no podrá enviar SMS hasta
+  introducir el PIN; si el teléfono está bloqueado tampoco se puede operar por ADB.
+  No reiniciar ninguno de los dos equipos sin coordinarlo con el usuario (el Redmi 15
+  da hotspot a la PC y el usuario duerme sin poder desbloquear el Redmi 8).
 - `[⚠️]` Redmi 8: Play Store quedó deshabilitado a propósito para impedir que
   actualice GMS a la versión corrupta `26.36.35`. Para rehabilitarlo:
   `adb shell pm enable com.android.vending` (o Ajustes → Apps → Play Store → Activar)
@@ -154,11 +190,15 @@
 | `/healthz` Railway | `{"online_devices":2,"status":"ok",...}` (Redmi 15 + Redmi 8) |
 | `railway config plan` | configuración al día |
 | Redmi 15 worker | Conectado por `wss://opencuotp-production.up.railway.app/ws/worker` |
-| Redmi 8 worker | Instalado, emparejado y conectado; «Último SMS: entregado» |
-| Persistencia tras redeploy | Worker reconectado, emparejamiento conservado en volumen |
+| Redmi 8 worker | v1.0.1 instalado, emparejado y conectado; «Último SMS: entregado» |
+| Worker v1.0.1 | Ambos equipos en `versionName=1.0.1`; pairing migrado sin re-emparejar |
+| Arranque directo | Redmi 8 reiniciado 09:20:33; worker online 09:21:23 con pantalla bloqueada y servicio foreground |
+| Reconciliación entrega | `otp_23ae9856e32dff51d8589a4c` pasó de `sent` a `delivered` tras redeploy/replay; 3/3 entregados (100 %) |
+| Persistencia tras redeploy | Workers reconectaron solos, emparejamiento conservado en volumen |
 | Revisión Goldfish | `docs/egm/review-goldfish.md`: hallazgos P1/P2 corregidos con tests |
-| Reinstalación APK release | `Success`; servicio reconecta al abrir la app (health 1 en línea) |
+| Reinstalación APK release | 1.0.1 `Success` en Redmi 15 y Redmi 8; servicio requiere abrir app o arranque directo |
 | SMS real E2E | Recibido en Redmi 8; `verified` + `delivered`; 11.11 CUP / 2.00 saldo |
 | Failover titular→pool | Redmi 15 pausado, envío por SIM 1 del Redmi 8, `verified` + `delivered`, 11.11 CUP / 2.00 saldo |
+| E2E v1.0.1 (pool) | `v101-pool-2` entregado y verificado; 11.11 CUP / 2.00 saldo; métricas finales 3/3 entregados, 5 solicitudes / 3 verificadas, 33.33 CUP / 6.00 saldo (2 fallos 503 de prueba) |
 | Reparación Redmi 8 | GMS `26.36.35` corrupto → fábrica `21.06.13`; Ajustes estable, 0 crashes |
 | Aviso «sin configurar» | Desaparece tras configurar SIM 1 y SIM 2 (inactiva con número) |
