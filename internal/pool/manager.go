@@ -607,9 +607,34 @@ func (m *Manager) markSent(ctx context.Context, attemptID string, resultCode int
 	}
 	isFallback := titularID != 0 && titularID != sim.ID
 	costSaldo, costCUP := store.EffectiveSMSCost(settings, sim)
-	_, err = m.st.MarkJobSent(ctx, j.ID, a.SimID, a.DeviceID, isFallback, costSaldo, costCUP, now)
+	if _, err := m.st.MarkJobSent(ctx, j.ID, a.SimID, a.DeviceID, isFallback, costSaldo, costCUP, now); err != nil {
+		return err
+	}
+	return m.reconcileStoredDelivery(ctx, j.ID, attemptID)
+}
+
+// reconcileStoredDelivery applies a delivery receipt that arrived before the
+// send confirmation was committed. The worker can report DELIVERED ahead of
+// SENT; applyDelivery stores the raw code and retries briefly while the job is
+// still queued, so markSent closes that race as soon as the job becomes "sent".
+func (m *Manager) reconcileStoredDelivery(ctx context.Context, jobID, attemptID string) error {
+	a, err := m.st.GetAttempt(ctx, attemptID)
+	if err != nil || a.DeliveryResultCode == nil {
+		return err
+	}
+	code := *a.DeliveryResultCode
+	now := m.now().UnixMilli()
+	if deliveryReceiptOK(code) {
+		_, err = m.st.MarkJobDelivered(ctx, jobID, now)
+		return err
+	}
+	_, err = m.st.MarkJobDeliveryFailed(ctx, jobID, "delivery_failed_"+strconv.Itoa(code), now)
 	return err
 }
+
+// deliveryReceiptOK mirrors the worker's SmsStatusReceiver classification:
+// Activity.RESULT_OK (-1) or 0 mean the operator confirmed delivery.
+func deliveryReceiptOK(code int) bool { return code == -1 || code == 0 }
 
 // handleUnrouted processes late worker events whose dispatch waiter is gone.
 func (m *Manager) handleUnrouted(deviceID int64, msg workerMsg) {
@@ -642,9 +667,10 @@ func (m *Manager) handleUnrouted(deviceID int64, msg workerMsg) {
 	}
 }
 
-// applyDelivery applies SENT-after delivery receipts. Delivery events can
-// arrive milliseconds after job_sent, so a short retry covers the race with
-// the dispatch goroutine committing the job status.
+// applyDelivery applies delivery receipts that can arrive before or shortly
+// after job_sent. It stores the raw code first, then retries briefly while the
+// job is still queued; if the send confirmation lands after that window,
+// markSent reconciles the stored receipt via reconcileStoredDelivery.
 func (m *Manager) applyDelivery(deviceID int64, msg workerMsg) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

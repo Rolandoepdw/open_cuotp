@@ -604,6 +604,55 @@ func TestDrainBufferedSentEventMarksJobSent(t *testing.T) {
 	}
 }
 
+func TestMarkSentReconcilesEarlyDeliveryReceipt(t *testing.T) {
+	fx := newPoolFixture(t)
+	ctx := context.Background()
+	dev, sim := fx.addDevice("Titular", "+5355551001", &fx.app.ID)
+	otpID, jobID := fx.createJob("+5355551000")
+	attempt := &store.SMSAttempt{JobID: jobID, SimID: sim.ID, DeviceID: dev.ID}
+	if err := fx.st.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.st.SetAttemptDeliveryResult(ctx, attempt.ID, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.m.markSent(ctx, attempt.ID, -1); err != nil {
+		t.Fatal(err)
+	}
+	job, _ := fx.st.GetJob(ctx, jobID)
+	if job.Status != "delivered" || job.DeliveredAt == nil || job.SentAt == nil ||
+		job.CostCUP == nil || *job.CostCUP != 1 || job.CostSaldo == nil || *job.CostSaldo != 1 {
+		t.Fatalf("job after early delivery reconcile: %+v", job)
+	}
+	o, _ := fx.st.GetOTPRequest(ctx, otpID)
+	if o.CodeCiphertext != nil {
+		t.Fatal("ciphertext not cleared after sent+delivered")
+	}
+}
+
+func TestMarkSentReconcilesEarlyDeliveryFailure(t *testing.T) {
+	fx := newPoolFixture(t)
+	ctx := context.Background()
+	dev, sim := fx.addDevice("Titular", "+5355551101", &fx.app.ID)
+	_, jobID := fx.createJob("+5355551100")
+	attempt := &store.SMSAttempt{JobID: jobID, SimID: sim.ID, DeviceID: dev.ID}
+	if err := fx.st.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.st.SetAttemptDeliveryResult(ctx, attempt.ID, 64); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.m.markSent(ctx, attempt.ID, -1); err != nil {
+		t.Fatal(err)
+	}
+	job, _ := fx.st.GetJob(ctx, jobID)
+	if job.Status != "failed" || job.FailureStage == nil || *job.FailureStage != "delivery" ||
+		job.FailureCode == nil || *job.FailureCode != "delivery_failed_64" ||
+		job.SentAt == nil || job.CostCUP == nil || *job.CostCUP != 1 {
+		t.Fatalf("job after early delivery failure: %+v", job)
+	}
+}
+
 func TestStaleWorkersGoOffline(t *testing.T) {
 	fx := newPoolFixture(t)
 	dev, _ := fx.addDevice("Redmi 8", "+5355550701", &fx.app.ID)
