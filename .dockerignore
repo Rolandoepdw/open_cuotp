@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+data
+.tmp
+android
+web/node_modules
+*.md
+!README.md

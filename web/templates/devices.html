@@ -1,0 +1,67 @@
+{{define "page_devices"}}
+{{template "top" .}}
+<div class="page-intro">
+  <p class="lede">Cada teléfono aporta hasta dos líneas. El worker se conecta por WebSocket y obedece al servidor; aquí controlas su estado, sus SIM y sus límites.</p>
+  <form class="inline-create" method="post" action="/devices">
+    <input type="hidden" name="_csrf" value="{{.CSRF}}">
+    <label class="sr-only" for="new-device-name">Nombre del nuevo teléfono</label>
+    <input id="new-device-name" name="name" type="text" placeholder="Nombre del teléfono (ej. Redmi 15)" maxlength="80" required>
+    <button class="btn btn-primary" type="submit">{{template "icon_plus"}} Agregar teléfono</button>
+  </form>
+</div>
+
+<div id="devices-live" class="live-region" hx-get="/partials/devices" hx-trigger="every 5s" hx-swap="innerHTML">
+  {{template "devices_list" .}}
+</div>
+{{template "bottom" .}}
+{{end}}
+
+{{define "devices_list"}}
+{{if .Devices}}
+<div class="device-grid">
+  {{range .Devices}}
+  <article class="device-card {{if not .Online}}is-offline{{end}}">
+    <div class="device-card-head">
+      <div>
+        <h3>{{.Device.Name}}</h3>
+        <p class="device-model">{{if .Device.Model}}{{.Device.Model}}{{else}}Android{{end}}{{if .Device.AndroidVersion}} · Android {{.Device.AndroidVersion}}{{end}}</p>
+      </div>
+      {{if eq .Device.Status "active"}}
+        {{if .Online}}<span class="chip ok"><span class="dot ok live"></span>En línea</span>
+        {{else}}<span class="chip neutral"><span class="dot"></span>Desconectado</span>{{end}}
+      {{else}}
+        <span class="chip {{if eq .Device.Status "paused"}}wait{{else}}bad{{end}}">{{deviceStatus .Device.Status}}</span>
+      {{end}}
+    </div>
+    <div class="device-tags">
+      <span class="tag">{{template "icon_battery"}} Batería {{if .Device.BatteryLevel}}{{$.TF.IntPtr .Device.BatteryLevel}}%{{else}}—{{end}}{{if $.TF.BoolPtr .Device.IsCharging}} · cargando{{end}}</span>
+      <span class="tag">{{if .Device.LastSeenAt}}Visto {{$.TF.Ago .Device.LastSeenAt}}{{else}}Sin conexiones{{end}}</span>
+    </div>
+    <div class="device-sims">
+      {{range .Sims}}
+      <div class="device-sim-row">
+        <span class="slot-badge">SIM {{add .Sim.Slot 1}}</span>
+        <div class="device-sim-main">
+          <span class="mono">{{$.TF.PhonePtr .Sim.PhoneNumber}}</span>
+          <small>{{if .TitularApp}}Titular de {{.TitularApp}}{{else}}Pool compartido{{end}}{{if not .Sim.IsActive}} · inactiva{{end}}{{if not .Sim.IsPresent}} · sin señal{{end}}</small>
+        </div>
+        <span class="sim-usage">{{.Usage.Sent}}/{{.Sim.DailyLimit}}</span>
+      </div>
+      {{end}}
+      {{if not .Sims}}<p class="muted small">Este teléfono aún no reporta SIM.</p>{{end}}
+    </div>
+    <div class="device-card-foot">
+      <span class="device-foot-stat">Hoy: {{.TodaySent}} SMS · {{$.TF.CUP .TodayCostCUP}}</span>
+      <a class="btn btn-sm btn-ghost" href="/devices/{{.Device.ID}}">Gestionar {{template "icon_arrow"}}</a>
+    </div>
+  </article>
+  {{end}}
+</div>
+{{else}}
+<div class="empty">
+  <div class="empty-icon">{{template "icon_phone"}}</div>
+  <h3>Agrega tu primer teléfono</h3>
+  <p>Crea el registro, instala OpenCuOTP Worker en el Android y vincula con el QR. El teléfono aparecerá aquí en cuanto conecte.</p>
+</div>
+{{end}}
+{{end}}

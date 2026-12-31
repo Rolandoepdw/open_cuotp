@@ -1,0 +1,191 @@
+{{define "page_metrics"}}
+{{template "top" .}}
+{{template "inline_error" .Error}}
+<section class="panel filter-panel">
+  <form class="filters" method="get" action="/metrics">
+    <div class="field">
+      <label for="m-app">App</label>
+      <select id="m-app" name="app">
+        <option value="">Todas las apps</option>
+        {{range .Apps}}<option value="{{.ID}}" {{if eq $.FApp .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+      </select>
+    </div>
+    <div class="field">
+      <label for="m-from">Desde</label>
+      <input id="m-from" name="from" type="date" value="{{.FFrom}}">
+    </div>
+    <div class="field">
+      <label for="m-to">Hasta</label>
+      <input id="m-to" name="to" type="date" value="{{.FTo}}">
+    </div>
+    <div class="filter-actions">
+      <button class="btn btn-primary" type="submit">Aplicar</button>
+      <a class="btn btn-ghost" href="/metrics?from={{.SevenFrom}}&to={{.Today}}">7 días</a>
+      <a class="btn btn-ghost" href="/metrics?from={{.ThirtyFrom}}&to={{.Today}}">30 días</a>
+    </div>
+  </form>
+</section>
+
+<div class="metrics-head">
+  <div>
+    <h2 class="metrics-range">{{.RangeLabel}}</h2>
+    <p class="section-sub">{{if .SelectedAppName}}Solo {{.SelectedAppName}}{{else}}Todas las apps{{end}} · {{.Days}} día{{if ne .Days 1}}s{{end}} · zona horaria configurada</p>
+  </div>
+  <a class="btn btn-ghost" href="/metrics/export.csv?{{.CSVQuery}}">Exportar CSV</a>
+</div>
+
+<section class="kpi-grid" aria-label="Indicadores del período">
+  <div class="kpi">
+    <div class="kpi-label">Solicitudes OTP</div>
+    <div class="kpi-value">{{.Totals.Requests}}</div>
+    <div class="kpi-sub">{{.Totals.Verified}} verificadas · tasa {{.TF.Rate .Totals.Verified .Totals.Requests}}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">SMS enviados</div>
+    <div class="kpi-value">{{.Totals.Sent}}</div>
+    <div class="kpi-sub">{{.Totals.Delivered}} entregados · {{.Totals.Unconfirmed}} sin confirmar · {{.Totals.DispatchFailed}} fallidos al enviar</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Entrega confirmada</div>
+    <div class="kpi-value">{{.TF.Rate .Totals.Delivered .Totals.Sent}}</div>
+    <div class="kpi-sub">{{.Totals.Delivered}} de {{.Totals.Sent}} enviados · {{.Totals.DeliveryFailed}} fallidos de entrega</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Gasto estimado</div>
+    <div class="kpi-value kpi-value-money">{{.TF.CUP .Totals.CostCUP}}</div>
+    <div class="kpi-sub">{{.TF.Saldo .Totals.CostSaldo}} consumidos</div>
+  </div>
+</section>
+
+<div class="metrics-grid">
+  <section class="panel">
+    <div class="section-head">
+      <div>
+        <h2>Embudo del período</h2>
+        <p class="section-sub">De la solicitud creada al código verificado por el usuario.</p>
+      </div>
+    </div>
+    <div class="funnel">
+      <div class="funnel-row">
+        <span class="funnel-label">Solicitudes</span>
+        <div class="funnel-track"><span class="funnel-fill fill-base" style="width: {{if gt .Totals.Requests 0}}100{{else}}0{{end}}%"></span></div>
+        <span class="funnel-count">{{.Totals.Requests}}</span>
+      </div>
+      <div class="funnel-row">
+        <span class="funnel-label">Enviados</span>
+        <div class="funnel-track"><span class="funnel-fill fill-sent" style="width: {{pctInt .Totals.Sent .Totals.Requests}}%"></span></div>
+        <span class="funnel-count">{{.Totals.Sent}} <small>{{.TF.Rate .Totals.Sent .Totals.Requests}}</small></span>
+      </div>
+      <div class="funnel-row">
+        <span class="funnel-label">Entregados</span>
+        <div class="funnel-track"><span class="funnel-fill fill-delivered" style="width: {{pctInt .Totals.Delivered .Totals.Requests}}%"></span></div>
+        <span class="funnel-count">{{.Totals.Delivered}} <small>{{.TF.Rate .Totals.Delivered .Totals.Requests}}</small></span>
+      </div>
+      <div class="funnel-row">
+        <span class="funnel-label">Verificados</span>
+        <div class="funnel-track"><span class="funnel-fill fill-verified" style="width: {{pctInt .Totals.Verified .Totals.Requests}}%"></span></div>
+        <span class="funnel-count">{{.Totals.Verified}} <small>{{.TF.Rate .Totals.Verified .Totals.Requests}}</small></span>
+      </div>
+    </div>
+    {{if eq .Totals.Requests 0}}<p class="muted small funnel-note">No hubo solicitudes en este período.</p>{{end}}
+  </section>
+
+  <section class="panel">
+    <div class="section-head">
+      <div>
+        <h2>Actividad por día</h2>
+        <p class="section-sub">Enviados, entregados y verificados en cada jornada.</p>
+      </div>
+      <div class="legend">
+        <span><i class="legend-dot dot-sent"></i>Enviados</span>
+        <span><i class="legend-dot dot-delivered"></i>Entregados</span>
+        <span><i class="legend-dot dot-verified"></i>Verificados</span>
+      </div>
+    </div>
+    {{if or (gt .Totals.Requests 0) (gt .Totals.Sent 0)}}
+    <div class="bars-scroll">
+      <div class="bars-chart" role="img" aria-label="Gráfico diario de enviados, entregados y verificados">
+        {{range .Series}}
+        <div class="bar-col" title="{{.Label}}: {{.M.Sent}} enviados, {{.M.Delivered}} entregados, {{.M.Verified}} verificados, {{$.TF.CUP .M.CostCUP}}">
+          <div class="bar-area">
+            <span class="bar bar-sent" style="height: {{pctInt .M.Sent $.MaxSent}}%"></span>
+            <span class="bar bar-delivered" style="height: {{pctInt .M.Delivered $.MaxSent}}%"></span>
+            <span class="bar bar-verified" style="height: {{pctInt .M.Verified $.MaxSent}}%"></span>
+          </div>
+          <span class="bar-label">{{.Label}}</span>
+        </div>
+        {{end}}
+      </div>
+    </div>
+    <p class="muted small bars-note">Cada barra se escala al máximo diario de enviados ({{.MaxSent}}). Pasa el cursor sobre un día para ver el detalle.</p>
+    {{else}}
+    <div class="empty empty-inline">
+      <h3>Sin actividad en el período</h3>
+      <p>Cuando haya envíos verás aquí las barras diarias y el gasto.</p>
+    </div>
+    {{end}}
+  </section>
+</div>
+
+<div class="metrics-grid">
+  <section class="panel panel-table">
+    <div class="section-head">
+      <div>
+        <h2>Por app</h2>
+        <p class="section-sub">Quién originó los OTP y cuánto costaron.</p>
+      </div>
+    </div>
+    {{if .ByApp}}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>App</th><th>Solicitudes</th><th>Verificados</th><th>Enviados</th><th>Entrega</th><th>Gasto CUP</th></tr></thead>
+        <tbody>
+          {{range .ByApp}}
+          <tr>
+            <td><a class="row-link" href="/metrics?app={{.App.ID}}&from={{$.FFrom}}&to={{$.FTo}}"><strong>{{.App.Name}}</strong></a>{{if not .App.IsActive}} <span class="chip neutral">inactiva</span>{{end}}</td>
+            <td>{{.M.Requests}}</td>
+            <td>{{.M.Verified}} <span class="muted">· {{$.TF.Rate .M.Verified .M.Requests}}</span></td>
+            <td>{{.M.Sent}}</td>
+            <td>{{$.TF.Rate .M.Delivered .M.Sent}}</td>
+            <td class="mono">{{$.TF.CUP .M.CostCUP}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty empty-inline"><h3>Sin apps todavía</h3><p>Crea una app para empezar a medir.</p></div>
+    {{end}}
+  </section>
+
+  <section class="panel panel-table">
+    <div class="section-head">
+      <div>
+        <h2>Por línea</h2>
+        <p class="section-sub">Gasto y entrega de cada SIM, con su teléfono.</p>
+      </div>
+    </div>
+    {{if .BySIM}}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Teléfono / SIM</th><th>Enviados</th><th>Entregados</th><th>Gasto saldo</th><th>Gasto CUP</th></tr></thead>
+        <tbody>
+          {{range .BySIM}}
+          <tr>
+            <td><strong>{{if .DeviceName}}{{.DeviceName}}{{else}}—{{end}}</strong><div class="cell-sub mono">{{if .PhoneNumber}}{{$.TF.Phone .PhoneNumber}}{{else}}Sin número{{end}}</div></td>
+            <td>{{.Sent}}</td>
+            <td>{{.Delivered}} <span class="muted">· {{$.TF.Rate .Delivered .Sent}}</span></td>
+            <td class="mono">{{$.TF.Saldo .CostSaldo}}</td>
+            <td class="mono">{{$.TF.CUP .CostCUP}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty empty-inline"><h3>Sin envíos por línea</h3><p>El gasto por SIM aparecerá cuando se envíe el primer SMS del período.</p></div>
+    {{end}}
+  </section>
+</div>
+{{template "bottom" .}}
+{{end}}

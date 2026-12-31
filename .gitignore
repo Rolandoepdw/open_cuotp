@@ -11,6 +11,9 @@
 /opencuotp.exe
 /bin/
 /tmp/
+/.tmp/
+/tmp/
+
 
 #android
 android/.gradle/

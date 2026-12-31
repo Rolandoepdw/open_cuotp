@@ -1,0 +1,168 @@
+{{define "page_settings"}}
+{{template "top" .}}
+{{template "inline_error" .Error}}
+<form method="post" action="/settings" class="detail-grid settings-form">
+  <input type="hidden" name="_csrf" value="{{.CSRF}}">
+  <div class="stack">
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <h2>Operación</h2>
+          <p class="section-sub">Interruptores generales del servicio. Los cambios se aplican al siguiente envío.</p>
+        </div>
+      </div>
+      <div class="form-stack">
+        <label class="switch switch-row">
+          <input type="checkbox" name="sending_enabled" {{if .S.SendingEnabled}}checked{{end}}>
+          <span class="switch-track"></span>
+          <span class="switch-text"><strong>Envío global activado</strong><small>Si lo apagas, ninguna app puede crear OTP ni enviar SMS.</small></span>
+        </label>
+        <div class="form-grid">
+          <div class="field">
+            <label for="s-prefixes">Prefijos permitidos</label>
+            <input id="s-prefixes" class="mono" name="allowed_prefixes" type="text" value="{{.S.AllowedPrefixes}}" required>
+            <span class="hint">Separados por coma. Por defecto <code>+535</code> (móviles de Cuba).</span>
+          </div>
+          <div class="field">
+            <label for="s-tz">Zona horaria</label>
+            <input id="s-tz" class="mono" name="timezone" type="text" value="{{.S.Timezone}}" required>
+            <span class="hint">Define el corte diario de cuotas y métricas. Ej. <code>America/Havana</code>.</span>
+          </div>
+        </div>
+        <label class="switch switch-row">
+          <input type="checkbox" name="allow_cross_app_fallback" {{if .S.AllowCrossAppFallback}}checked{{end}}>
+          <span class="switch-track"></span>
+          <span class="switch-text"><strong>Fallback en teléfonos de otras apps</strong><small>Si la SIM titular y el pool compartido no están disponibles, usa una SIM titular de otra app.</small></span>
+        </label>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <h2>Código y protección del destinatario</h2>
+          <p class="section-sub">Límites por OTP y por número de teléfono. Valores por defecto; cada app puede sobrescribir TTL e intentos.</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="s-ttl">Vigencia del OTP (segundos)</label>
+          <input id="s-ttl" name="otp_ttl_seconds" type="number" min="30" max="3600" value="{{.S.OTPTTLSeconds}}" required>
+          <span class="hint">{{.TF.Duration .S.OTPTTLSeconds}} · entre 30 y 3600 s</span>
+        </div>
+        <div class="field">
+          <label for="s-digits">Dígitos del código</label>
+          <input id="s-digits" name="otp_code_digits" type="number" min="4" max="8" value="{{.S.OTPCodeDigits}}" required>
+          <span class="hint">De 4 a 8. Recomendado: 6.</span>
+        </div>
+        <div class="field">
+          <label for="s-attempts">Intentos de verificación</label>
+          <input id="s-attempts" name="otp_max_attempts" type="number" min="1" max="20" value="{{.S.OTPMaxAttempts}}" required>
+          <span class="hint">Al agotarlos, el código se bloquea.</span>
+        </div>
+        <div class="field">
+          <label for="s-cooldown">Espera entre reenvíos (segundos)</label>
+          <input id="s-cooldown" name="resend_cooldown_seconds" type="number" min="0" max="86400" value="{{.S.ResendCooldownSeconds}}" required>
+          <span class="hint">Por destinatario, entre todas las apps. 0 lo desactiva.</span>
+        </div>
+        <div class="field">
+          <label for="s-maxday">Máximo de OTP por destinatario al día</label>
+          <input id="s-maxday" name="max_otp_per_recipient_per_day" type="number" min="0" max="100000" value="{{.S.MaxOTPPerRecipientPerDay}}" required>
+          <span class="hint">0 = sin límite diario por número.</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <h2>Límites globales y costos</h2>
+          <p class="section-sub">Topes de seguridad para todo el servicio y precio de cada SMS en saldo y en CUP.</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="s-gsms">Tope diario global de SMS</label>
+          <input id="s-gsms" name="global_daily_sms_limit" type="number" min="0" value="{{.S.GlobalDailySMSLimit}}" required>
+          <span class="hint">SMS enviados por día en total. 0 = sin tope.</span>
+        </div>
+        <div class="field">
+          <label for="s-gbudget">Presupuesto diario global (CUP)</label>
+          <input id="s-gbudget" name="global_daily_budget_cup" type="text" inputmode="decimal" value="{{.TF.CUPRaw .S.GlobalDailyBudgetCUP}}" required>
+          <span class="hint">0 = sin presupuesto. Usa el costo global estimado.</span>
+        </div>
+        <div class="field">
+          <label for="sms_price_saldo">Precio de un SMS (saldo)</label>
+          <input id="sms_price_saldo" name="sms_price_saldo" type="text" inputmode="decimal" value="{{formatFloat .S.SMSPriceSaldo}}" required data-cost-saldo>
+          <span class="hint">Cuánto saldo descuenta cada SMS. Normalmente 1.</span>
+        </div>
+        <div class="field">
+          <label for="saldo_price_cup">Valor de 1 saldo (CUP)</label>
+          <input id="saldo_price_cup" name="saldo_price_cup" type="text" inputmode="decimal" value="{{formatFloat .S.SaldoPriceCUP}}" required data-cost-cup>
+          <span class="hint">Cuánto cuesta comprar 1 unidad de saldo, en CUP.</span>
+        </div>
+      </div>
+      <div class="cost-callout" data-cost-preview>
+        1 SMS = {{formatFloat .S.SMSPriceSaldo}} saldo = {{.TF.CUP .CostPerSMS}}
+      </div>
+    </section>
+
+    <div class="form-actions sticky-actions">
+      <button class="btn btn-primary" type="submit">Guardar ajustes</button>
+      <span class="muted small">Los cambios quedan registrados con la fecha y hora del servidor.</span>
+    </div>
+  </div>
+
+  <aside class="stack">
+    <section class="panel">
+      <div class="section-head"><div><h2>Cómo se calcula el gasto</h2></div></div>
+      <div class="cost-formula">
+        <div class="cost-step"><span class="cost-step-label">Precio por SMS</span><strong>{{formatFloat .S.SMSPriceSaldo}} <small>saldo</small></strong></div>
+        <span class="cost-times" aria-hidden="true">×</span>
+        <div class="cost-step"><span class="cost-step-label">Valor del saldo</span><strong>{{.TF.CUP .S.SaldoPriceCUP}}</strong></div>
+        <span class="cost-times" aria-hidden="true">=</span>
+        <div class="cost-step cost-step-total"><span class="cost-step-label">Costo por SMS</span><strong>{{.TF.CUP .CostPerSMS}}</strong></div>
+      </div>
+      <p class="section-sub">Cada SMS enviado guarda su propio costo con los valores vigentes en ese momento. Las cifras históricas no cambian si ajustas el precio después.</p>
+      <p class="section-sub">En cada teléfono puedes sobrescribir ambos valores para una SIM concreta.</p>
+    </section>
+
+    <section class="panel panel-tint">
+      <div class="section-head"><div><h2>Buenas prácticas</h2></div></div>
+      <ul class="tips">
+        <li><strong>Cooldown y máximo diario</strong> protegen al destinatario de ráfagas entre apps.</li>
+        <li><strong>Presupuesto global</strong> es tu freno de emergencia si una API key se filtra.</li>
+        <li><strong>Límite diario por SIM</strong> evita que ETECSA marque una línea por exceso de envíos.</li>
+      </ul>
+    </section>
+  </aside>
+</form>
+
+<section class="panel password-panel">
+  <div class="section-head">
+    <div>
+      <h2>Contraseña de administrador</h2>
+      <p class="section-sub">Al cambiarla se cierran todas las sesiones abiertas, incluida esta.</p>
+    </div>
+  </div>
+  <form method="post" action="/settings/password" class="form-grid password-form">
+    <input type="hidden" name="_csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="pw-current">Contraseña actual</label>
+      <input id="pw-current" name="current_password" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="field">
+      <label for="pw-new">Nueva contraseña</label>
+      <input id="pw-new" name="new_password" type="password" autocomplete="new-password" minlength="8" required>
+    </div>
+    <div class="field">
+      <label for="pw-confirm">Repetir nueva contraseña</label>
+      <input id="pw-confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required>
+    </div>
+    <div class="field field-align-end">
+      <button class="btn btn-primary" type="submit">Cambiar contraseña</button>
+    </div>
+  </form>
+</section>
+{{template "bottom" .}}
+{{end}}

@@ -1,0 +1,237 @@
+{{define "page_apps"}}
+{{template "top" .}}
+<div class="page-intro">
+  <div>
+    <p class="lede">Cada app tiene su API key, sus plantillas por propósito y sus propios límites. KHouse es la primera; las demás pueden venir después.</p>
+  </div>
+  <form class="inline-create" method="post" action="/apps">
+    <input type="hidden" name="_csrf" value="{{.CSRF}}">
+    <label class="sr-only" for="new-app-name">Nombre de la nueva app</label>
+    <input id="new-app-name" name="name" type="text" placeholder="Nombre de la nueva app (ej. KHouse)" maxlength="80" required>
+    <button class="btn btn-primary" type="submit">{{template "icon_plus"}} Crear app</button>
+  </form>
+</div>
+
+{{if .Apps}}
+<div class="app-list">
+  {{range .Apps}}
+  <article class="app-row">
+    <span class="app-badge" aria-hidden="true">{{initials .App.Name}}</span>
+    <div class="app-main">
+      <div class="app-title-line">
+        <a class="app-name" href="/apps/{{.App.ID}}">{{.App.Name}}</a>
+        {{if .App.IsActive}}<span class="chip ok"><span class="dot ok"></span>Activa</span>{{else}}<span class="chip neutral"><span class="dot"></span>Inactiva</span>{{end}}
+        {{if .HasTemplates}}<span class="chip neutral">{{.Templates}} plantilla{{if gt .Templates 1}}s{{end}}</span>{{else}}<span class="chip wait">Sin plantillas</span>{{end}}
+      </div>
+      <div class="app-meta">
+        <span>API key <code class="mono">{{.App.APIKeyHint}}</code></span>
+        <span>{{if gt .App.DailySMSLimit 0}}Cuota {{.App.DailySMSLimit}} SMS/día{{else}}Sin cuota diaria{{end}}</span>
+        <span>{{if gt .App.DailyBudgetCUP 0.0}}Presupuesto {{$.TF.CUP .App.DailyBudgetCUP}}/día{{else}}Sin presupuesto diario{{end}}</span>
+      </div>
+    </div>
+    <a class="btn btn-sm btn-ghost" href="/apps/{{.App.ID}}">Abrir {{template "icon_arrow"}}</a>
+  </article>
+  {{end}}
+</div>
+{{else}}
+<div class="empty">
+  <div class="empty-icon">{{template "icon_key"}}</div>
+  <h3>Crea tu primera app</h3>
+  <p>Al crearla recibirás una API key que solo se muestra una vez. Con ella tu backend pide OTP y los verifica.</p>
+</div>
+{{end}}
+{{template "bottom" .}}
+{{end}}
+
+{{define "page_app_detail"}}
+{{template "top" .}}
+<a class="back-link" href="/apps">← Volver a Apps</a>
+{{if .NewAPIKey}}
+<section class="key-reveal" aria-live="polite">
+  <div class="key-reveal-copy">
+    <p class="key-reveal-title">Guarda esta API key ahora</p>
+    <p>Es la única vez que se muestra completa. Si la pierdes, rota la key y actualiza tu backend.</p>
+  </div>
+  <div class="key-reveal-value">
+    <code id="api-key-value" class="mono">{{.NewAPIKey}}</code>
+    <button class="btn btn-sm btn-primary" type="button" data-copy-target="#api-key-value">{{template "icon_copy"}} Copiar</button>
+  </div>
+</section>
+{{end}}
+{{template "inline_error" .Error}}
+
+<div class="detail-grid">
+  <div class="stack">
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <h2>Plantillas por propósito</h2>
+          <p class="section-sub">El backend elige la plantilla según el <code>purpose</code> que envía la app. Usa {code} y {minutes}.</p>
+        </div>
+        <span class="chip neutral">{{len .Templates}} en total</span>
+      </div>
+
+      {{if .Templates}}
+      <div class="tpl-list">
+        {{range .Templates}}
+        <details class="tpl-card">
+          <summary>
+            <span class="purpose-tag mono">{{.Purpose}}</span>
+            <span class="tpl-name">{{if .Name}}{{.Name}}{{else}}Sin nombre{{end}}</span>
+            <span class="tpl-snippet">{{.Body}}</span>
+            <span class="tpl-chevron">{{template "icon_chevron"}}</span>
+          </summary>
+          <div class="tpl-body">
+            <form method="post" action="/templates/{{.ID}}" class="tpl-form" data-tpl-form>
+              <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="tpl-purpose-{{.ID}}">Propósito</label>
+                  <input id="tpl-purpose-{{.ID}}" class="mono" name="purpose" type="text" value="{{.Purpose}}" maxlength="32" required>
+                </div>
+                <div class="field">
+                  <label for="tpl-name-{{.ID}}">Nombre visible</label>
+                  <input id="tpl-name-{{.ID}}" name="name" type="text" value="{{.Name}}" maxlength="60" placeholder="Ej. Inicio de sesión">
+                </div>
+              </div>
+              <div class="field">
+                <label for="tpl-body-{{.ID}}">Texto del SMS</label>
+                <textarea id="tpl-body-{{.ID}}" class="mono" name="body" rows="3" maxlength="180" data-tpl-body required>{{.Body}}</textarea>
+                <div class="tpl-preview-row">
+                  <div class="sms-bubble" data-tpl-preview></div>
+                  <span class="tpl-count" data-tpl-count></span>
+                  <span class="tpl-warn" data-tpl-warn></span>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button class="btn btn-primary btn-sm" type="submit">Guardar plantilla</button>
+                <button class="btn btn-sm btn-danger" type="submit" formaction="/templates/{{.ID}}/delete" formmethod="post" formnovalidate data-confirm="¿Eliminar la plantilla «{{.Purpose}}»? Los envíos ya registrados no se tocan.">{{template "icon_trash"}} Eliminar</button>
+              </div>
+            </form>
+          </div>
+        </details>
+        {{end}}
+      </div>
+      {{else}}
+      <div class="empty empty-inline">
+        <h3>Esta app todavía no tiene plantillas</h3>
+        <p>Agrega al menos una para que <code>POST /v1/otp/send</code> sepa qué texto enviar.</p>
+      </div>
+      {{end}}
+    </section>
+
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <h2>Nueva plantilla</h2>
+          <p class="section-sub">Texto plano GSM-7 de un solo segmento: hasta 160 caracteres, sin acentos como á, í, ó, ú ni emoji.</p>
+        </div>
+      </div>
+      <form method="post" action="/apps/{{.App.ID}}/templates" class="tpl-form" data-tpl-form>
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <div class="form-grid">
+          <div class="field">
+            <label for="new-purpose">Propósito</label>
+            <input id="new-purpose" class="mono" name="purpose" type="text" placeholder="login" maxlength="32" required>
+            <span class="hint">Slug en minúsculas: login, registro, pago…</span>
+          </div>
+          <div class="field">
+            <label for="new-tpl-name">Nombre visible</label>
+            <input id="new-tpl-name" name="name" type="text" placeholder="Inicio de sesión" maxlength="60">
+          </div>
+        </div>
+        <div class="field">
+          <label for="new-body">Texto del SMS</label>
+          <textarea id="new-body" class="mono" name="body" rows="3" maxlength="180" placeholder="{{.App.Name}}: tu codigo es {code}. Vence en {minutes} min." data-tpl-body required></textarea>
+          <div class="tpl-preview-row">
+            <div class="sms-bubble" data-tpl-preview></div>
+            <span class="tpl-count" data-tpl-count></span>
+            <span class="tpl-warn" data-tpl-warn></span>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary" type="submit">{{template "icon_plus"}} Agregar plantilla</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <aside class="stack">
+    <section class="panel">
+      <div class="section-head">
+        <div><h2>Datos de la app</h2></div>
+      </div>
+      <form method="post" action="/apps/{{.App.ID}}" class="form-stack">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <div class="field">
+          <label for="app-name">Nombre</label>
+          <input id="app-name" name="name" type="text" value="{{.App.Name}}" maxlength="80" required>
+        </div>
+        <label class="switch">
+          <input type="checkbox" name="is_active" {{if .App.IsActive}}checked{{end}}>
+          <span class="switch-track"></span>
+          <span class="switch-label">App activa</span>
+        </label>
+        <div class="form-section">
+          <p class="form-section-title">Overrides de OTP</p>
+          <div class="form-grid form-grid-2">
+            <div class="field">
+              <label for="app-ttl">TTL (segundos)</label>
+              <input id="app-ttl" name="otp_ttl_seconds" type="number" min="30" max="3600" value="{{.TF.IntPtr .App.OTPTTLSeconds}}" placeholder="{{.GlobalTTL}}">
+              <span class="hint">Vacío hereda {{.TF.Duration .GlobalTTL}}</span>
+            </div>
+            <div class="field">
+              <label for="app-attempts">Intentos máximos</label>
+              <input id="app-attempts" name="otp_max_attempts" type="number" min="1" max="20" value="{{.TF.IntPtr .App.OTPMaxAttempts}}" placeholder="{{.GlobalAttempts}}">
+              <span class="hint">Vacío hereda {{.GlobalAttempts}}</span>
+            </div>
+          </div>
+          <p class="effective-note">Efectivo: TTL {{.TF.Duration .EffectiveTTL}} · {{.EffectiveAttempts}} intentos.</p>
+        </div>
+        <div class="form-section">
+          <p class="form-section-title">Cuotas propias</p>
+          <div class="form-grid form-grid-2">
+            <div class="field">
+              <label for="app-quota">SMS por día</label>
+              <input id="app-quota" name="daily_sms_limit" type="number" min="0" value="{{.App.DailySMSLimit}}" required>
+              <span class="hint">0 = sin cuota propia</span>
+            </div>
+            <div class="field">
+              <label for="app-budget">Presupuesto CUP/día</label>
+              <input id="app-budget" name="daily_budget_cup" type="text" inputmode="decimal" value="{{.TF.CUPRaw .App.DailyBudgetCUP}}" required>
+              <span class="hint">0 = sin presupuesto propio</span>
+            </div>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary" type="submit">Guardar cambios</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel">
+      <div class="section-head">
+        <div><h2>API key</h2></div>
+      </div>
+      <p class="section-sub">Actual: <code class="mono">{{.App.APIKeyHint}}</code>. Solo se muestra este fragmento.</p>
+      <form method="post" action="/apps/{{.App.ID }}/rotate-key" data-confirm-form="¿Rotar la API key? La key actual dejará de funcionar de inmediato.">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <button class="btn btn-ghost btn-block" type="submit">{{template "icon_refresh"}} Rotar API key</button>
+      </form>
+      <form method="post" action="/apps/{{.App.ID}}/delete" class="danger-zone" data-confirm-form="¿Eliminar la app «{{.App.Name}}» y sus plantillas? Solo se puede si no tiene historial de OTP.">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <button class="btn btn-danger btn-block" type="submit">{{template "icon_trash"}} Eliminar app</button>
+        <p class="hint">Si ya tiene envíos, desactívala en lugar de eliminarla.</p>
+      </form>
+    </section>
+
+    <section class="panel panel-tint">
+      <div class="section-head"><div><h2>Cómo la llama tu backend</h2></div></div>
+      <div class="snippet"><span>POST</span> /v1/otp/send</div>
+      <div class="snippet"><span>POST</span> /v1/otp/verify</div>
+      <p class="section-sub">Encabezados: <code>X-API-Key</code> e <code>Idempotency-Key</code>. El cuerpo lleva <code>phone</code>, <code>purpose</code> y <code>reference</code> opcional.</p>
+    </section>
+  </aside>
+</div>
+{{template "bottom" .}}
+{{end}}

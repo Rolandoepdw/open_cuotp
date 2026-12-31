@@ -1,0 +1,227 @@
+{{define "page_device_detail"}}
+{{template "top" .}}
+<a class="back-link" href="/devices">← Volver a Teléfonos</a>
+{{template "inline_error" .Error}}
+
+<div id="device-live" class="live-region" hx-get="/partials/devices/{{.Device.ID}}" hx-trigger="every 5s" hx-swap="innerHTML">
+  {{template "device_live" .}}
+</div>
+
+<div class="detail-grid">
+  <div class="stack">
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <h2>Líneas del teléfono</h2>
+          <p class="section-sub">Cada SIM se configura por separado: número, límite diario, costo y app titular.</p>
+        </div>
+      </div>
+      {{if .Sims}}
+        {{range .Sims}}
+        {{$sv := .}}
+        <article class="sim-card">
+          <header class="sim-card-head">
+            <div class="sim-card-title">
+              <span class="slot-badge">SIM {{add .Sim.Slot 1}}</span>
+              <strong>{{if .Sim.PhoneNumber}}{{$.TF.PhonePtr .Sim.PhoneNumber}}{{else}}Sin número{{end}}</strong>
+              {{if .Sim.IsPresent}}<span class="chip ok">Detectada</span>{{else}}<span class="chip neutral">Sin SIM</span>{{end}}
+              {{if .Sim.IsActive}}<span class="chip ok">Activa</span>{{else}}<span class="chip wait">Inactiva</span>{{end}}
+            </div>
+            <span class="sim-usage">{{.Usage.Sent}} / {{.Sim.DailyLimit}} SMS hoy</span>
+          </header>
+          <form method="post" action="/sims/{{.Sim.ID}}" class="form-stack">
+            <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+            <div class="form-grid">
+              <div class="field">
+                <label for="sim-phone-{{.Sim.ID}}">Número de la SIM</label>
+                <input id="sim-phone-{{.Sim.ID}}" class="mono" name="phone_number" type="tel" value="{{if .Sim.PhoneNumber}}{{$.TF.PhoneFullPtr .Sim.PhoneNumber}}{{end}}" placeholder="+5355551234" autocomplete="off">
+                <span class="hint">E.164. Android no siempre lo lee; escríbelo tú.</span>
+              </div>
+              <div class="field">
+                <label for="sim-limit-{{.Sim.ID}}">Límite diario (SMS)</label>
+                <input id="sim-limit-{{.Sim.ID}}" name="daily_limit" type="number" min="1" max="100000" value="{{.Sim.DailyLimit}}" required>
+              </div>
+              <div class="field">
+                <label for="sim-interval-{{.Sim.ID}}">Intervalo mínimo (s)</label>
+                <input id="sim-interval-{{.Sim.ID}}" name="min_interval_seconds" type="number" min="0" max="3600" value="{{.Sim.MinIntervalSeconds}}" required>
+                <span class="hint">Pausa mínima entre SMS de esta línea.</span>
+              </div>
+              <div class="field">
+                <label for="sim-app-{{.Sim.ID}}">App titular</label>
+                <select id="sim-app-{{.Sim.ID}}" name="titular_app_id">
+                  <option value="">Pool compartido (sin titular)</option>
+                  {{range $.Apps}}<option value="{{.ID}}" {{if eq $sv.TitularAppIDValue .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+                </select>
+                <span class="hint">Solo una SIM titular por app; al elegirla se libera la anterior.</span>
+              </div>
+              <div class="field">
+                <label for="sim-saldo-{{.Sim.ID}}">Precio del SMS (saldo)</label>
+                <input id="sim-saldo-{{.Sim.ID}}" name="sms_cost_saldo_override" type="text" inputmode="decimal" value="{{$.TF.FloatPtr .Sim.SMSCostSaldoOverride}}" placeholder="Hereda: {{formatFloat $.Settings.SMSPriceSaldo}}">
+              </div>
+              <div class="field">
+                <label for="sim-cup-{{.Sim.ID}}">Valor de 1 saldo (CUP)</label>
+                <input id="sim-cup-{{.Sim.ID}}" name="saldo_price_cup_override" type="text" inputmode="decimal" value="{{$.TF.FloatPtr .Sim.SaldoPriceCUPOverride}}" placeholder="Hereda: {{formatFloat $.Settings.SaldoPriceCUP}}">
+              </div>
+            </div>
+            <div class="sim-card-foot">
+              <label class="switch">
+                <input type="checkbox" name="is_active" {{if .Sim.IsActive}}checked{{end}}>
+                <span class="switch-track"></span>
+                <span class="switch-label">SIM activa</span>
+              </label>
+              <span class="cost-note">{{$.TF.CUP .EffectiveCUP}} por SMS <span class="muted">· {{$.TF.Saldo .EffectiveSaldo}}</span></span>
+              <button class="btn btn-primary btn-sm" type="submit">Guardar SIM</button>
+            </div>
+          </form>
+        </article>
+        {{end}}
+      {{else}}
+      <div class="empty empty-inline">
+        <h3>Sin SIM reportadas todavía</h3>
+        <p>Cuando el worker se conecte por primera vez aparecerán aquí las dos ranuras del teléfono.</p>
+      </div>
+      {{end}}
+    </section>
+  </div>
+
+  <aside class="stack">
+    <section class="panel pairing-panel">
+      <div class="section-head">
+        <div>
+          <h2>Emparejamiento</h2>
+          <p class="section-sub">Abre OpenCuOTP Worker en el teléfono y vincula con este código.</p>
+        </div>
+      </div>
+      {{if .NewPairingCode}}
+      <div class="pairing-grid">
+        <div class="qr-box"><img src="{{.PairingQR}}" alt="Código QR para emparejar el teléfono" width="196" height="196"></div>
+        <div class="pairing-info">
+          <p class="pair-code-label">Código de un solo uso</p>
+          <div class="pair-code-row">
+            <code id="pair-code-value" class="pair-code mono">{{.NewPairingCode}}</code>
+            <button class="btn btn-sm btn-ghost" type="button" data-copy-target="#pair-code-value">{{template "icon_copy"}} Copiar</button>
+          </div>
+          <p class="hint">Vence {{.TF.DT .PairingExpiresAt}}.</p>
+        </div>
+      </div>
+      <div class="pairing-urls">
+        <div><span>Servidor</span><code class="mono">{{.PairingURL}}</code></div>
+        <div><span>WebSocket</span><code class="mono">{{.PairingWSURL}}</code></div>
+      </div>
+      <ol class="steps steps-compact">
+        <li><span class="step-mark">1</span><div>Instala el APK <strong>OpenCuOTP Worker</strong> en el Redmi.</div></li>
+        <li><span class="step-mark">2</span><div>Abre la app y pulsa <strong>Escanear QR</strong> (o escribe la URL y el código).</div></li>
+        <li><span class="step-mark">3</span><div>Concede SMS, teléfono y notificaciones; deja el servicio activo.</div></li>
+      </ol>
+      {{else if .PairingPending}}
+      <p class="section-sub">Hay un código activo que vence {{.TF.DT .Device.PairingExpiresAt}} y ya no se muestra. Si lo perdiste, genera uno nuevo.</p>
+      <form method="post" action="/devices/{{.Device.ID}}/pairing-code">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <button class="btn btn-ghost btn-block" type="submit">{{template "icon_refresh"}} Generar nuevo código</button>
+      </form>
+      {{else}}
+      <p class="section-sub">{{if .Device.HasToken}}El teléfono ya está emparejado. Genera un código solo si reinstalas la app o cambias de equipo.{{else}}Este teléfono aún no está emparejado.{{end}}</p>
+      <form method="post" action="/devices/{{.Device.ID}}/pairing-code">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <button class="btn btn-primary btn-block" type="submit">{{template "icon_refresh"}} Generar código de emparejamiento</button>
+      </form>
+      {{end}}
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><h2>Ajustes del teléfono</h2></div></div>
+      <form method="post" action="/devices/{{.Device.ID}}" class="form-stack">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <div class="field">
+          <label for="dev-name">Nombre</label>
+          <input id="dev-name" name="name" type="text" value="{{.Device.Name}}" maxlength="80" required>
+        </div>
+        <div class="field">
+          <label for="dev-inflight">Envíos concurrentes máximos</label>
+          <input id="dev-inflight" name="max_inflight" type="number" min="1" max="10" value="{{.Device.MaxInflight}}" required>
+          <span class="hint">Cuántos SMS puede procesar a la vez. 1 es lo recomendado.</span>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary btn-sm" type="submit">Guardar ajustes</button>
+        </div>
+      </form>
+      <div class="form-section">
+        <p class="form-section-title">Estado del teléfono</p>
+        <div class="action-row">
+          {{if eq .Device.Status "paused"}}
+          <form method="post" action="/devices/{{.Device.ID}}/resume">
+            <input type="hidden" name="_csrf" value="{{.CSRF}}">
+            <button class="btn btn-ghost btn-sm" type="submit">{{template "icon_play"}} Reanudar</button>
+          </form>
+          {{else if eq .Device.Status "active"}}
+          <form method="post" action="/devices/{{.Device.ID}}/pause">
+            <input type="hidden" name="_csrf" value="{{.CSRF}}">
+            <button class="btn btn-ghost btn-sm" type="submit">{{template "icon_pause"}} Pausar</button>
+          </form>
+          {{end}}
+          {{if ne .Device.Status "revoked"}}
+          <form method="post" action="/devices/{{.Device.ID}}/revoke" data-confirm-form="¿Revocar este teléfono? Su token dejará de funcionar y no podrá enviar SMS hasta emparejarlo de nuevo.">
+            <input type="hidden" name="_csrf" value="{{.CSRF}}">
+            <button class="btn btn-danger btn-sm" type="submit">{{template "icon_trash"}} Revocar</button>
+          </form>
+          {{end}}
+        </div>
+        <p class="hint">Pausar deja de enviar SMS pero mantiene el teléfono conectado. Revocar invalida su token y borra el emparejamiento.</p>
+      </div>
+    </section>
+  </aside>
+</div>
+{{template "bottom" .}}
+{{end}}
+
+{{define "device_live"}}
+{{with .DeviceLive}}
+<section class="panel live-panel">
+  <div class="live-panel-head">
+    <div class="live-title">
+      <span class="dot {{if .Online}}ok live{{end}}"></span>
+      <h2>{{.Device.Name}}</h2>
+      {{if eq .Device.Status "active"}}
+        {{if .Online}}<span class="chip ok">En línea</span>{{else}}<span class="chip neutral">Desconectado</span>{{end}}
+      {{else}}
+        <span class="chip {{if eq .Device.Status "paused"}}wait{{else}}bad{{end}}">{{deviceStatus .Device.Status}}</span>
+      {{end}}
+    </div>
+    <span class="live-seen">{{if .Device.LastSeenAt}}Último latido {{$.TF.Ago .Device.LastSeenAt}}{{else}}Sin conexiones todavía{{end}}</span>
+  </div>
+  <div class="telemetry">
+    <div class="telemetry-item">
+      <span class="telemetry-label">Batería</span>
+      <span class="telemetry-value">{{if .Device.BatteryLevel}}{{$.TF.IntPtr .Device.BatteryLevel}}%{{else}}—{{end}}{{if $.TF.BoolPtr .Device.IsCharging}} <small>cargando</small>{{end}}</span>
+    </div>
+    <div class="telemetry-item">
+      <span class="telemetry-label">Modelo</span>
+      <span class="telemetry-value">{{if .Device.Model}}{{.Device.Model}}{{else}}—{{end}}</span>
+    </div>
+    <div class="telemetry-item">
+      <span class="telemetry-label">Android / app</span>
+      <span class="telemetry-value">{{if .Device.AndroidVersion}}{{.Device.AndroidVersion}}{{else}}—{{end}} · {{if .Device.AppVersion}}{{.Device.AppVersion}}{{else}}—{{end}}</span>
+    </div>
+    <div class="telemetry-item">
+      <span class="telemetry-label">Hoy</span>
+      <span class="telemetry-value">{{.TodaySent}} SMS <small>{{$.TF.CUP .TodayCostCUP}}</small></span>
+    </div>
+  </div>
+  <div class="sim-signals">
+    {{range .Sims}}
+    <div class="sim-signal-row">
+      <span class="slot-badge">SIM {{add .Sim.Slot 1}}</span>
+      <span class="mono">{{$.TF.PhonePtr .Sim.PhoneNumber}}</span>
+      <span class="muted">{{if .Sim.Carrier}}{{.Sim.Carrier}}{{else}}—{{end}}</span>
+      {{if .Sim.IsPresent}}
+      <span class="signal" title="Señal {{.Sim.SignalLevel}} de 4"><i class="{{if ge .Sim.SignalLevel 1}}on{{end}}"></i><i class="{{if ge .Sim.SignalLevel 2}}on{{end}}"></i><i class="{{if ge .Sim.SignalLevel 3}}on{{end}}"></i><i class="{{if ge .Sim.SignalLevel 4}}on{{end}}"></i></span>
+      <span class="muted">Señal {{.Sim.SignalLevel}}/4</span>
+      {{else}}<span class="chip neutral">Sin SIM</span>{{end}}
+    </div>
+    {{else}}
+    <p class="muted small">Sin SIM reportadas todavía.</p>
+    {{end}}
+  </div>
+</section>
+{{end}}
+{{end}}

@@ -1,0 +1,204 @@
+{{define "page_overview"}}
+{{template "top" .}}
+<section class="hero-board">
+  <div class="hero-copy">
+    <p class="hero-kicker">Resumen de hoy</p>
+    <h2 class="hero-title">{{if gt .OnlineDevices 0}}La centralita está en línea.{{else if gt .TotalDevices 0}}Ningún teléfono está conectado.{{else}}Tu primera línea empieza aquí.{{end}}</h2>
+    <p class="hero-sub">{{if gt .TotalDevices 0}}{{.OnlineDevices}} de {{.TotalDevices}} teléfonos conectados · {{.ActiveSims}} SIM activas · {{.ActiveApps}} apps encendidas.{{else}}Empareja un teléfono Android, configura sus SIM y OpenCuOTP empieza a enviar códigos por tus propias líneas.{{end}}</p>
+    <div class="hero-actions">
+      <a class="btn btn-accent" href="/devices">{{if gt .TotalDevices 0}}Gestionar teléfonos{{else}}Emparejar un teléfono{{end}}</a>
+      {{if gt .AppsCount 0}}<a class="btn btn-ghost-light" href="/logs">Ver registros</a>{{else}}<a class="btn btn-ghost-light" href="/apps">Crear una app</a>{{end}}
+    </div>
+  </div>
+  <svg class="hero-signal" viewBox="0 0 240 220" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.3" opacity=".55">
+      <circle cx="165" cy="140" r="38"/><circle cx="165" cy="140" r="72"/><circle cx="165" cy="140" r="110"/><circle cx="165" cy="140" r="154"/>
+    </g>
+    <circle cx="165" cy="140" r="9" fill="#ef6a3a"/>
+    <circle cx="127" cy="68" r="4.5" fill="#f3f5ef"/><circle cx="93" cy="188" r="3.5" fill="#f3f5ef" opacity=".7"/>
+  </svg>
+</section>
+
+<div id="overview-live" class="live-region" hx-get="/partials/overview" hx-trigger="every 5s" hx-swap="innerHTML" hx-indicator="#live-dot">
+  {{template "overview_live" .}}
+</div>
+{{template "bottom" .}}
+{{end}}
+
+{{define "overview_live"}}
+{{if not .SendingEnabled}}
+<div class="alert alert-err" role="alert">
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 16.5v.2"/><circle cx="12" cy="12" r="9"/></svg>
+  <div><strong>El envío está desactivado</strong><span>Ninguna app puede pedir OTP ahora mismo. <a href="/settings">Reactivarlo en Ajustes</a>.</span></div>
+</div>
+{{end}}
+{{if gt .NeedsConfig 0}}
+<div class="alert alert-warn">
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 21 19H3L12 3.5ZM12 9.5v4.5M12 16.8v.2"/></svg>
+  <div><strong>{{.NeedsConfig}} SIM detectada{{if gt .NeedsConfig 1}}s{{end}} sin configurar</strong><span>Ponle número, límite diario y actívala para que pueda enviar. <a href="/devices">Ir a teléfonos</a>.</span></div>
+</div>
+{{end}}
+
+<section class="stat-band" aria-label="Métricas de hoy">
+  <div class="stat">
+    <div class="stat-value">{{.Today.Requests}}</div>
+    <div class="stat-label">Solicitudes OTP</div>
+    <div class="stat-sub">creadas hoy</div>
+  </div>
+  <div class="stat">
+    <div class="stat-value">{{.Today.Sent}}</div>
+    <div class="stat-label">SMS enviados</div>
+    <div class="stat-sub">entrega confirmada {{.TF.Rate .Today.Delivered .Today.Sent}}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-value">{{.Today.Delivered}}</div>
+    <div class="stat-label">Entregados</div>
+    <div class="stat-sub">{{if gt .Today.Unconfirmed 0}}{{.Today.Unconfirmed}} sin confirmar{{else}}con recibo del operador{{end}}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-value">{{.Today.Verified}}</div>
+    <div class="stat-label">Verificados</div>
+    <div class="stat-sub">tasa {{.TF.Rate .Today.Verified .Today.Requests}}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-value stat-money">{{.TF.CUP .Today.CostCUP}}</div>
+    <div class="stat-label">Gasto de hoy</div>
+    <div class="stat-sub">{{.TF.Saldo .Today.CostSaldo}}</div>
+  </div>
+</section>
+
+<div class="overview-grid">
+  <section class="panel">
+    <div class="section-head">
+      <div>
+        <h2>Canal de envío</h2>
+        <p class="section-sub">Tus teléfonos y SIM, tal como están ahora.</p>
+      </div>
+      <a class="btn btn-sm btn-ghost" href="/devices">{{template "icon_plus"}} Agregar</a>
+    </div>
+    {{if .Devices}}
+    <div class="channel-list">
+      {{range .Devices}}
+      <article class="channel {{if not .Online}}is-offline{{end}}">
+        <div class="channel-head">
+          <div class="channel-name"><span class="dot {{if .Online}}ok live{{end}}"></span>{{.Device.Name}}</div>
+          <div class="channel-side">
+            <span class="channel-stat">Batería {{if .Device.BatteryLevel}}{{$.TF.IntPtr .Device.BatteryLevel}}%{{else}}—{{end}}{{if $.TF.BoolPtr .Device.IsCharging}} · cargando{{end}}</span>
+            <a class="link-quiet" href="/devices/{{.Device.ID}}">Gestionar</a>
+          </div>
+        </div>
+        <div class="sim-list">
+          {{range .Sims}}
+          <div class="sim-row">
+            <span class="slot-badge">SIM {{add .Sim.Slot 1}}</span>
+            <span class="mono sim-phone">{{$.TF.PhonePtr .Sim.PhoneNumber}}</span>
+            {{if .Sim.IsPresent}}
+              {{if .Sim.IsActive}}<span class="chip ok">Activa</span>{{else}}<span class="chip wait">Sin activar</span>{{end}}
+            {{else}}<span class="chip bad">Sin señal</span>{{end}}
+            {{if .TitularApp}}<span class="chip neutral">Titular · {{.TitularApp}}</span>{{else}}<span class="chip neutral">Pool</span>{{end}}
+            <span class="sim-usage">{{.Usage.Sent}}/{{.Sim.DailyLimit}} hoy</span>
+            <span class="signal" title="Señal {{.Sim.SignalLevel}} de 4"><i class="{{if ge .Sim.SignalLevel 1}}on{{end}}"></i><i class="{{if ge .Sim.SignalLevel 2}}on{{end}}"></i><i class="{{if ge .Sim.SignalLevel 3}}on{{end}}"></i><i class="{{if ge .Sim.SignalLevel 4}}on{{end}}"></i></span>
+          </div>
+          {{end}}
+          {{if not .Sims}}<p class="muted small">Este teléfono aún no reporta SIM.</p>{{end}}
+        </div>
+        <div class="channel-foot">
+          <span>{{if .Device.LastSeenAt}}Visto {{$.TF.Ago .Device.LastSeenAt}}{{else}}Nunca conectado{{end}}</span>
+          <span>{{if eq .Device.Status "paused"}}Pausado{{else if eq .Device.Status "revoked"}}Revocado{{else}}{{if .Online}}En línea{{else}}Desconectado{{end}}{{end}}</span>
+        </div>
+      </article>
+      {{end}}
+    </div>
+    {{else}}
+    <div class="empty">
+      <div class="empty-icon">{{template "icon_phone"}}</div>
+      <h3>Aún no hay teléfonos</h3>
+      <p>Agrega un Android, escanea el código de emparejamiento y deja que OpenCuOTP lo use como central de SMS.</p>
+      <a class="btn btn-primary" href="/devices">Agregar el primer teléfono</a>
+    </div>
+    {{end}}
+  </section>
+
+  <div class="stack">
+    <section class="panel">
+      <div class="section-head">
+        <div><h2>Estado del sistema</h2></div>
+      </div>
+      <ul class="status-list">
+        <li>
+          <span class="status-key"><span class="dot {{if gt .ActiveApps 0}}ok{{end}}"></span>Apps activas</span>
+          <span class="status-val">{{.ActiveApps}}<span class="muted"> de {{.AppsCount}}</span></span>
+        </li>
+        <li>
+          <span class="status-key"><span class="dot {{if gt .ActiveSims 0}}ok{{end}}"></span>SIM listas</span>
+          <span class="status-val">{{.ActiveSims}}</span>
+        </li>
+        <li>
+          <span class="status-key"><span class="dot {{if gt .Today.DispatchFailed 0}}bad{{end}}"></span>Fallidos al enviar hoy</span>
+          <span class="status-val">{{.Today.DispatchFailed}}</span>
+        </li>
+        <li>
+          <span class="status-key"><span class="dot {{if gt .Today.Unconfirmed 0}}wait{{end}}"></span>Sin confirmación</span>
+          <span class="status-val">{{.Today.Unconfirmed}}</span>
+        </li>
+      </ul>
+      <div class="panel-foot-links">
+        <a href="/apps">Apps</a><span>·</span><a href="/metrics">Métricas</a><span>·</span><a href="/settings">Límites y costos</a>
+      </div>
+    </section>
+
+    {{if or (eq .AppsCount 0) (eq .TotalDevices 0) (eq .ActiveSims 0)}}
+    <section class="panel panel-tint">
+      <div class="section-head"><div><h2>Para dejarlo listo</h2></div></div>
+      <ol class="steps">
+        <li class="{{if gt .AppsCount 0}}is-done{{end}}">
+          <span class="step-mark">{{if gt .AppsCount 0}}{{template "icon_check"}}{{else}}1{{end}}</span>
+          <div><strong>Crea tu app</strong><span>Obtienes su API key y sus plantillas por propósito. <a href="/apps">Ir a Apps</a></span></div>
+        </li>
+        <li class="{{if gt .TotalDevices 0}}is-done{{end}}">
+          <span class="step-mark">{{if gt .TotalDevices 0}}{{template "icon_check"}}{{else}}2{{end}}</span>
+          <div><strong>Empareja un teléfono</strong><span>Instala OpenCuOTP Worker y escanea el código. <a href="/devices">Ir a Teléfonos</a></span></div>
+        </li>
+        <li class="{{if gt .ActiveSims 0}}is-done{{end}}">
+          <span class="step-mark">{{if gt .ActiveSims 0}}{{template "icon_check"}}{{else}}3{{end}}</span>
+          <div><strong>Configura una SIM</strong><span>Número, límite diario, costo y app titular. <a href="/devices">Configurar SIM</a></span></div>
+        </li>
+      </ol>
+    </section>
+    {{end}}
+  </div>
+</div>
+
+<section class="panel panel-activity">
+  <div class="section-head">
+    <div>
+      <h2>Últimos movimientos de hoy</h2>
+      <p class="section-sub">Cada envío queda registrado con su app, línea y estado.</p>
+    </div>
+    <a class="link-quiet" href="/logs">Ver todos los registros {{template "icon_arrow"}}</a>
+  </div>
+  {{if .RecentLogs}}
+  <div class="activity">
+    {{range .RecentLogs}}
+    <a class="activity-row" href="/logs/{{.RequestID}}">
+      <span class="activity-time">{{$.TF.DT .CreatedAt}}</span>
+      <span class="activity-main"><strong>{{.AppName}}</strong> <span class="muted">· {{.Purpose}}</span> <span class="mono">{{$.TF.Phone .Phone}}</span></span>
+      <span class="activity-status">
+        {{if eq .OTPStatus "verified"}}<span class="chip ok">Verificado</span>
+        {{else if eq .JobStatus "failed"}}<span class="chip bad">Fallido</span>
+        {{else if eq .JobStatus "delivered"}}<span class="chip ok">Entregado</span>
+        {{else if eq .JobStatus "sent"}}<span class="chip ok">Enviado</span>
+        {{else}}<span class="chip wait">{{statusLabel .JobStatus}}</span>{{end}}
+      </span>
+      <span class="activity-cost">{{if .CostCUP}}{{$.TF.CUPPtr .CostCUP}}{{else}}—{{end}}</span>
+    </a>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="empty empty-inline">
+    <h3>Todavía no hay envíos hoy</h3>
+    <p>Cuando tu app pida un OTP aparecerá aquí, con el estado de la línea y su costo.</p>
+  </div>
+  {{end}}
+</section>
+{{end}}
