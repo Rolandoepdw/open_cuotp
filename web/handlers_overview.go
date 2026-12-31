@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Rolandoepdw/open_cuotp/internal/store"
@@ -63,7 +64,9 @@ func (s *Server) overviewData(r *http.Request, tf TF) (map[string]any, error) {
 		if sim.PhoneNumber != nil && *sim.PhoneNumber != "" && sim.IsActive {
 			activeSims++
 		}
-		if sim.IsPresent && (sim.PhoneNumber == nil || *sim.PhoneNumber == "" || !sim.IsActive) {
+		// Inactive SIMs that already have a number (e.g. no saldo) are intentionally
+		// parked, not "pending configuration".
+		if sim.IsPresent && (sim.PhoneNumber == nil || strings.TrimSpace(*sim.PhoneNumber) == "") {
 			needsConfig++
 		}
 	}
