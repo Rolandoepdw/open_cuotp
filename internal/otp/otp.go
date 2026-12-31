@@ -262,8 +262,11 @@ func RenderTemplate(body, code string, minutes int) (string, error) {
 	return out, nil
 }
 
-// ValidateTemplate checks placeholders and validates a sample rendering.
-func ValidateTemplate(body string, codeDigits int) error {
+// ValidateTemplate checks placeholders and validates the rendered SMS against
+// the effective code digits and TTL minutes for the app. Store calls it both
+// when saving a template and when changing settings/app overrides that could
+// make an existing template exceed one GSM-7 segment.
+func ValidateTemplate(body string, codeDigits, minutes int) error {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return errors.New("la plantilla no puede estar vacía")
@@ -277,9 +280,12 @@ func ValidateTemplate(body string, codeDigits int) error {
 		return errors.New("solo se permiten los marcadores {code} y {minutes}")
 	}
 	if codeDigits < 4 || codeDigits > 8 {
-		codeDigits = 6
+		return errors.New("la longitud del código debe estar entre 4 y 8 dígitos")
 	}
-	_, err := RenderTemplate(body, strings.Repeat("0", codeDigits), 5)
+	if minutes < 1 || minutes > 60 {
+		return errors.New("la vigencia debe estar entre 1 y 60 minutos")
+	}
+	_, err := RenderTemplate(body, strings.Repeat("0", codeDigits), minutes)
 	return err
 }
 

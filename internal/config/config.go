@@ -19,6 +19,7 @@ type Config struct {
 	AdminPassword string
 	PublicURL     string
 	CookieSecure  bool
+	RetentionDays int
 }
 
 // Load reads .env (if present) without overriding existing environment
@@ -33,6 +34,7 @@ func Load() Config {
 		AdminUsername: env("ADMIN_USERNAME", "admin"),
 		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
 		PublicURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
+		RetentionDays: intEnv("RETENTION_DAYS", 90),
 	}
 	if raw, ok := os.LookupEnv("COOKIE_SECURE"); ok && raw != "" {
 		cfg.CookieSecure = strings.EqualFold(raw, "true") || raw == "1"
@@ -52,6 +54,18 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func intEnv(key string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return def
+	}
+	return v
 }
 
 // BoolEnv parses a boolean environment variable, returning def when unset or

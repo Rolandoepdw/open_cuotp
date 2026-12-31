@@ -511,7 +511,7 @@ func TestOTPJobLifecycleAndLimits(t *testing.T) {
 	}
 	expReqAfter, _ := s.GetOTPRequest(ctx, expID)
 	expJobAfter, _ := s.GetJob(ctx, expJob.ID)
-	if expReqAfter.Status != "failed" || expJobAfter.Status != "failed" || expJobAfter.FailureCode == nil || *expJobAfter.FailureCode != "expired" {
+	if expReqAfter.Status != "expired" || expJobAfter.Status != "failed" || expJobAfter.FailureCode == nil || *expJobAfter.FailureCode != "expired" {
 		t.Fatalf("expiry: req=%+v job=%+v", expReqAfter, expJobAfter)
 	}
 	firstAfter, _ := s.GetOTPRequest(ctx, otpID)

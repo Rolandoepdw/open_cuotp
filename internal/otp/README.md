@@ -10,7 +10,7 @@ Funciones puras, sin base de datos ni red.
 - `SealCode(secret, requestID, code) (string, error)` / `OpenCode(...)` — AES-256-GCM con
   nonce aleatorio y AAD = `requestID`.
 - `NormalizePhone(raw) (string, error)`, `ParsePrefixes`, `AllowedByPrefixes`, `MaskPhone`.
-- `ValidateTemplate(body, digits) error`, `RenderTemplate(body, code, minutes) (string, error)`,
+- `ValidateTemplate(body, digits, minutes) error`, `RenderTemplate(body, code, minutes) (string, error)`,
   `ValidateRenderedText(text) error`.
 - `NewID(prefix)`, `HashToken`, `GenerateAPIKey`, `GenerateDeviceToken`,
   `GenerateSessionToken`, `GenerateCSRFToken`, `GeneratePairingCode`,

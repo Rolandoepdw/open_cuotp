@@ -27,12 +27,14 @@ func (m Metrics) DeliveryRate() float64 {
 	return float64(m.Delivered) / float64(m.Sent)
 }
 
-// VerifyRate returns verified requests/requests (0 when no requests).
+// VerifyRate returns verified OTPs / SMS sent (0 when nothing was sent).
+// Requests whose job failed in dispatch never reached the recipient and are
+// excluded from the denominator, so a 503 does not look like a user failure.
 func (m Metrics) VerifyRate() float64 {
-	if m.Requests == 0 {
+	if m.Sent == 0 {
 		return 0
 	}
-	return float64(m.Verified) / float64(m.Requests)
+	return float64(m.Verified) / float64(m.Sent)
 }
 
 func appClause(col string, appID int64, args []any) (string, []any) {
@@ -119,6 +121,52 @@ func (s *Store) MetricsBySIM(ctx context.Context, fromMs, toMs int64, appID int6
 	for rows.Next() {
 		var m SimMetrics
 		if err := rows.Scan(&m.SimID, &m.PhoneNumber, &m.DeviceName, &m.Sent, &m.Delivered, &m.DeliveryFailed, &m.CostSaldo, &m.CostCUP); err != nil {
+			return nil, err
+		}
+		m.CostCUP = RoundMoney(m.CostCUP)
+		m.CostSaldo = RoundMoney(m.CostSaldo)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// DeviceMetrics is per-device performance and spend for a range (the device
+// total across all its SIMs).
+type DeviceMetrics struct {
+	DeviceID       int64   `json:"device_id"`
+	DeviceName     string  `json:"device_name"`
+	Sent           int     `json:"sent"`
+	Delivered      int     `json:"delivered"`
+	DeliveryFailed int     `json:"delivery_failed"`
+	CostSaldo      float64 `json:"cost_saldo"`
+	CostCUP        float64 `json:"cost_cup"`
+}
+
+// MetricsByDevice aggregates sent jobs in [fromMs, toMs) grouped by device.
+func (s *Store) MetricsByDevice(ctx context.Context, fromMs, toMs int64, appID int64) ([]DeviceMetrics, error) {
+	q := `SELECT d.id, COALESCE(d.name, ''),
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN j.status = 'delivered' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN j.status = 'failed' AND j.failure_stage = 'delivery' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(j.cost_saldo), 0), COALESCE(SUM(j.cost_cup), 0)
+		FROM sms_jobs j
+		JOIN devices d ON d.id = j.device_id
+		WHERE j.sent_at IS NOT NULL AND j.sent_at >= ? AND j.sent_at < ?`
+	args := []any{fromMs, toMs}
+	if appID > 0 {
+		q += ` AND j.app_id = ?`
+		args = append(args, appID)
+	}
+	q += ` GROUP BY d.id ORDER BY COUNT(*) DESC, d.id`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DeviceMetrics
+	for rows.Next() {
+		var m DeviceMetrics
+		if err := rows.Scan(&m.DeviceID, &m.DeviceName, &m.Sent, &m.Delivered, &m.DeliveryFailed, &m.CostSaldo, &m.CostCUP); err != nil {
 			return nil, err
 		}
 		m.CostCUP = RoundMoney(m.CostCUP)

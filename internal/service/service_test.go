@@ -132,6 +132,9 @@ func newSvcFixture(t *testing.T) *svcFixture {
 	if err := st.ApplyTelemetry(ctx, dev.ID, store.Telemetry{Sims: []store.SimReport{{Slot: 0, Present: true, Carrier: "CUBACEL", SignalLevel: 3}}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.SetDeviceStatus(ctx, dev.ID, "active"); err != nil {
+		t.Fatal(err)
+	}
 	sims, _ := st.ListSimsByDevice(ctx, dev.ID)
 	sim, err := st.UpdateSim(ctx, sims[0].ID, store.SimUpdate{PhoneNumber: "+5355550000", IsActive: true, DailyLimit: 100, MinIntervalSeconds: 0, TitularAppID: &app.ID})
 	if err != nil {
@@ -466,8 +469,8 @@ func TestValidationAndAppOverrides(t *testing.T) {
 		})
 	}
 
-	// Per-app overrides for TTL and attempts.
-	ttl := 45
+	// Per-app overrides for TTL and attempts (TTL is a whole number of minutes).
+	ttl := 120
 	attempts := 2
 	app := fx.app
 	app.OTPTTLSeconds = &ttl
@@ -478,10 +481,10 @@ func TestValidationAndAppOverrides(t *testing.T) {
 	}
 	fx.app = updated
 	res, e := fx.send(t, "+5355550062", "login", "ov1")
-	if e != nil || res.ExpiresInSeconds != 45 {
+	if e != nil || res.ExpiresInSeconds != 120 {
 		t.Fatalf("override send: %+v err=%+v", res, e)
 	}
-	if !strings.Contains(fx.fake.lastBody(), "Vence en 1 min.") {
+	if !strings.Contains(fx.fake.lastBody(), "Vence en 2 min.") {
 		t.Fatalf("template minutes not derived from app TTL: %q", fx.fake.lastBody())
 	}
 	if _, e := fx.verify(t, res.RequestID, "000000"); e == nil || e.Code != "invalid_code" || e.AttemptsRemaining == nil || *e.AttemptsRemaining != 1 {
