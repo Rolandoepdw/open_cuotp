@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#F2F4EE</color>
+    <color name="paper_card">#FBFCF8</color>
+    <color name="ink">#12262A</color>
+    <color name="ink_soft">#3B5558</color>
+    <color name="muted">#697E7E</color>
+    <color name="deep">#0E3B3A</color>
+    <color name="deep_2">#092A2A</color>
+    <color name="teal">#0F766E</color>
+    <color name="teal_bright">#1B9A8F</color>
+    <color name="orange">#EF6A3A</color>
+    <color name="bad">#C2412D</color>
+    <color name="gold">#E7B848</color>
+    <color name="line">#2212262A</color>
+    <color name="white">#FFFFFF</color>
+    <color name="on_deep">#F3F5EF</color>
+    <color name="on_deep_muted">#B8CBC6</color>
+</resources>

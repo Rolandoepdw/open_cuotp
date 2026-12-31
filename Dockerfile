@@ -15,6 +15,5 @@ COPY --from=build /out/opencuotp /app/opencuotp
 ENV PORT=8080 \
     HOST=0.0.0.0 \
     DATABASE_PATH=/data/opencuotp.db
-VOLUME ["/data"]
 EXPOSE 8080
 ENTRYPOINT ["/app/opencuotp"]

@@ -12,7 +12,6 @@
 /bin/
 /tmp/
 /.tmp/
-/tmp/
 
 
 #android
@@ -21,6 +20,7 @@ android/.idea/
 android/local.properties
 android/**/build/
 android/keystore/
+android/keystore.properties
 *.jks
 *.keystore
 *.iml
