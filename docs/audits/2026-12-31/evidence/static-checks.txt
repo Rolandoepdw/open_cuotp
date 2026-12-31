@@ -1,0 +1,40 @@
+﻿=== DELETE FROM in Go sources ===
+internal/store/admins.go:102:		_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE admin_id = ?`, adminID)
+internal/store/admins.go:118:	_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now)
+internal/store/admins.go:146:		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hash)
+internal/store/admins.go:157:	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, otp.HashToken(token))
+internal/store/apps.go:180:	res, err := s.db.ExecContext(ctx, `DELETE FROM apps WHERE id = ?`, id)
+internal/store/templates.go:131:	res, err := s.db.ExecContext(ctx, `DELETE FROM sms_templates WHERE id = ?`, id)
+=== Manage queue/recovery references ===
+android/app/src/main/java/com/opencuotp/worker/data/JobStore.kt:207:    fun listReplayable(sinceMs: Long, limit: Int = 500): List<LocalJob> {
+android/app/src/main/java/com/opencuotp/worker/service/WorkerService.kt:123:                sweepStaleSending()
+android/app/src/main/java/com/opencuotp/worker/service/WorkerService.kt:125:                recoverCommittedJobs()
+android/app/src/main/java/com/opencuotp/worker/service/WorkerService.kt:330:                    sweepStaleSending()
+android/app/src/main/java/com/opencuotp/worker/service/WorkerService.kt:473:    private fun sweepStaleSending() {
+android/app/src/main/java/com/opencuotp/worker/service/WorkerService.kt:484:    private fun recoverCommittedJobs() {
+android/app/src/main/java/com/opencuotp/worker/service/WorkerService.kt:508:                val recent = jobStore.listReplayable(since, REPLAY_LIMIT)
+internal/pool/manager.go:90:			if err := m.st.ExpireStale(ctx, m.now().UnixMilli()); err != nil && !errors.Is(err, context.Canceled) {
+internal/pool/manager.go:346:func (m *Manager) Dispatch(req DispatchRequest) <-chan Outcome {
+internal/pool/manager.go:354:func (m *Manager) failDispatch(ctx context.Context, jobID, code string) {
+internal/pool/manager.go:355:	_, _ = m.st.MarkJobFailedDispatch(ctx, jobID, code, m.now().UnixMilli())
+internal/pool/manager.go:366:			m.failDispatch(ctx, req.JobID, "expired")
+internal/pool/manager.go:370:			m.failDispatch(ctx, req.JobID, "dispatch_timeout")
+internal/pool/manager.go:377:			m.failDispatch(ctx, req.JobID, "internal_error")
+internal/pool/manager.go:382:			m.failDispatch(ctx, req.JobID, "sending_disabled")
+internal/pool/manager.go:396:			m.failDispatch(ctx, req.JobID, "internal_error")
+internal/pool/manager.go:404:			m.failDispatch(ctx, req.JobID, code)
+internal/pool/manager.go:413:			m.failDispatch(ctx, req.JobID, "internal_error")
+internal/pool/manager.go:466:			m.failDispatch(ctx, req.JobID, "expired")
+internal/pool/manager.go:664:				_, _ = m.st.MarkJobFailedDispatch(ctx, j.ID, code, now)
+internal/pool/pool_test.go:112:	return fx.m.Dispatch(DispatchRequest{
+internal/service/service.go:23:	Dispatch(req pool.DispatchRequest) <-chan pool.Outcome
+internal/service/service.go:281:	ch := s.disp.Dispatch(pool.DispatchRequest{
+internal/service/service_test.go:28:func (f *fakeDispatcher) Dispatch(req pool.DispatchRequest) <-chan pool.Outcome {
+internal/service/service_test.go:51:			_, _ = f.st.MarkJobFailedDispatch(ctx, req.JobID, failCode, now)
+internal/service/service_test.go:211:func TestVerifyLockExpiryAndFailedDispatch(t *testing.T) {
+internal/service/service_test.go:546:func (b *blockingDispatcher) Dispatch(req pool.DispatchRequest) <-chan pool.Outcome {
+internal/store/otp_jobs.go:452:func (s *Store) MarkJobFailedDispatch(ctx context.Context, jobID, code string, now int64) (bool, error) {
+internal/store/otp_jobs.go:497:// ExpireStale expires pending OTPs past their deadline, fails queued jobs for
+internal/store/otp_jobs.go:499:func (s *Store) ExpireStale(ctx context.Context, now int64) error {
+internal/store/store_test.go:509:	if err := s.ExpireStale(ctx, now.UnixMilli()); err != nil {
+internal/store/store_test.go:534:	if ok, err := s.MarkJobFailedDispatch(ctx, failJobID, "no_device", now.UnixMilli()); err != nil || !ok {

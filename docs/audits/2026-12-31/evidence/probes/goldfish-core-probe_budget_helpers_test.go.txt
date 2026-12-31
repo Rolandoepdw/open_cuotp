@@ -1,0 +1,18 @@
+package service
+
+import "github.com/Rolandoepdw/open_cuotp/internal/store"
+
+func storeTelemetryPresentFalse() store.Telemetry {
+	return store.Telemetry{Sims: []store.SimReport{{Slot: 0, Present: false}}}
+}
+
+func simStoreUpdateInactive(saldo, cup *float64) store.SimUpdate {
+	return store.SimUpdate{
+		PhoneNumber:           "+5355559999",
+		IsActive:              false,
+		DailyLimit:            10,
+		MinIntervalSeconds:    0,
+		SMSCostSaldoOverride:  saldo,
+		SaldoPriceCUPOverride: cup,
+	}
+}

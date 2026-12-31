@@ -1,0 +1,12 @@
+﻿HEAD a38a039cb5fd57c10d286acb1dcdc6eb702f3f6f
+STATUS_BEGIN
+?? docs/audits/
+STATUS_END
+LOG:
+a38a039 docs: record overview spacing fix and production verification
+cf96c4f web: bump asset version on login and 404 templates
+81690d9 web: space overview panels from stats band and recent activity
+948f20d docs: v1.0.2 safe-area evidence, Redmi 15 autostart proof and context-free audit brief
+77c6e79 worker: respect Android 15+ edge-to-edge safe area (v1.0.2)
+HEALTHZ 200 {"online_devices":2,"status":"ok","time":"2026-12-31T19:00:19Z"}
+

@@ -242,8 +242,9 @@ Archivos: `internal/pool/manager.go` (+ tests), `internal/service/service.go`,
 - Privacidad/PII: teléfonos, referencias, contenido renderizado plantilla, `code_hash`
   HMAC, `code_ciphertext` AES-GCM, `request_hash`, claves secretas de app solo hash;
   revisar qué se muestra en logs y dashboard, y expectativas de retención.
-- Secretos: `OTP_SECRET`/claves de cifrado en variables de entorno; rotación invalida
-  OTP pendientes (aceptable); comprobar que no se loguean.
+- Secretos: el secreto OTP (`otp_secret`) se genera y persiste en SQLite
+  (`app_secrets`), no en variables de entorno; rotarlo/borrarlo invalida OTP pendientes
+  (aceptable). Comprobar que no se loguea junto con API keys/tokens/contraseñas.
 
 ### D. Seguridad web/API y cadena de suministro
 

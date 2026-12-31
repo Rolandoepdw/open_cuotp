@@ -1,0 +1,113 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/store"
+)
+
+func inputValue(t *testing.T, body, name string) string {
+	t.Helper()
+	re := regexp.MustCompile(`name="` + regexp.QuoteMeta(name) + `"[^>]*value="([^"]*)"`)
+	m := re.FindStringSubmatch(body)
+	if len(m) < 2 {
+		t.Fatalf("input %q not found in body snippet: %s", name, snippet(body))
+	}
+	return m[1]
+}
+
+func TestProbeSettingsFormTruncatesMoneyPrecision(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	s, err := env.st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SMSPriceSaldo = 2
+	s.SaldoPriceCUP = 5.5556
+	if _, err := env.st.UpdateSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	status, body := env.get("/settings")
+	if status != 200 {
+		t.Fatalf("GET /settings status=%d", status)
+	}
+	renderedSaldo := inputValue(t, body, "saldo_price_cup")
+	renderedPrice := inputValue(t, body, "sms_price_saldo")
+	t.Logf("PROBE stored saldo_price_cup=5.5556 rendered input value=%q; stored sms_price_saldo=2 rendered value=%q", renderedSaldo, renderedPrice)
+	if renderedSaldo != "5.56" {
+		t.Fatalf("expected rendered 2-decimal truncation 5.56, got %q", renderedSaldo)
+	}
+	// Simulate the admin submitting the settings form without touching the money fields.
+	form := url.Values{
+		"sending_enabled":                   {"on"},
+		"allowed_prefixes":                  {s.AllowedPrefixes},
+		"timezone":                          {s.Timezone},
+		"allow_cross_app_fallback":          {"on"},
+		"otp_ttl_seconds":                   {fmt.Sprint(s.OTPTTLSeconds)},
+		"otp_code_digits":                   {fmt.Sprint(s.OTPCodeDigits)},
+		"otp_max_attempts":                  {fmt.Sprint(s.OTPMaxAttempts)},
+		"resend_cooldown_seconds":           {fmt.Sprint(s.ResendCooldownSeconds)},
+		"max_otp_per_recipient_per_day":     {fmt.Sprint(s.MaxOTPPerRecipientPerDay)},
+		"global_daily_sms_limit":            {fmt.Sprint(s.GlobalDailySMSLimit)},
+		"global_daily_budget_cup":           {fmt.Sprintf("%.2f", s.GlobalDailyBudgetCUP)},
+		"sms_price_saldo":                   {renderedPrice},
+		"saldo_price_cup":                   {renderedSaldo},
+	}
+	status, _, _ = env.postForm("/settings", form, true)
+	if status != 200 {
+		t.Fatalf("POST /settings status=%d", status)
+	}
+	after, err := env.st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("PROBE after saving form: saldo_price_cup=%v (was 5.5556) cost_per_sms=%v", after.SaldoPriceCUP, store.EstimatedSMSCost(after))
+	if after.SaldoPriceCUP != 5.56 {
+		t.Fatalf("expected silent truncation to 5.56, got %v", after.SaldoPriceCUP)
+	}
+}
+
+func TestProbeAppAndSimMoneyInputsTruncatePrecision(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, _, err := env.st.CreateApp(ctx, "Probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.DailyBudgetCUP = 11.1112
+	app, err = env.st.UpdateApp(ctx, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body := env.get(fmt.Sprintf("/apps/%d", app.ID))
+	t.Logf("PROBE app daily_budget_cup stored=%v rendered=%q", app.DailyBudgetCUP, inputValue(t, body, "daily_budget_cup"))
+
+	dev, err := env.st.CreateDevice(ctx, "ProbePhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.ApplyTelemetry(ctx, dev.ID, store.Telemetry{Sims: []store.SimReport{{Slot: 0, Present: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	sims, _ := env.st.ListSimsByDevice(ctx, dev.ID)
+	override := 5.5556
+	sim, err := env.st.UpdateSim(ctx, sims[0].ID, store.SimUpdate{
+		PhoneNumber: "+5355550199", IsActive: true, DailyLimit: 30, MinIntervalSeconds: 2,
+		SMSCostSaldoOverride: &override,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body = env.get(fmt.Sprintf("/devices/%d", dev.ID))
+	renderedSim := inputValue(t, body, "sms_cost_saldo_override")
+	t.Logf("PROBE sim id=%d sms_cost_saldo_override stored=%v rendered=%q", sim.ID, *sim.SMSCostSaldoOverride, renderedSim)
+	if !strings.Contains(body, `value="5.56"`) {
+		t.Fatalf("expected sim override rendered as 5.56")
+	}
+}

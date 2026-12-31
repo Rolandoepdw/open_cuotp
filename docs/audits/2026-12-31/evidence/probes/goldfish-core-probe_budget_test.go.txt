@@ -1,0 +1,54 @@
+package service
+
+import (
+	"context"
+	"testing"
+)
+
+// Probe 7: an inactive SIM that can never be routed with a high override
+// blocks budgeted sends to an app whose only eligible SIM costs 1 CUP.
+func TestProbeInactiveSIMOverrideBlocksBudget(t *testing.T) {
+	ctx := context.Background()
+	fx := newSvcFixture(t)
+	settings, _ := fx.st.GetSettings(ctx)
+	settings.SMSPriceSaldo = 1
+	settings.SaldoPriceCUP = 1 // eligible app SIM costs 1 CUP
+	settings.AllowCrossAppFallback = false
+	settings.ResendCooldownSeconds = 0
+	if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	// Second phone with an INACTIVE SIM that has a 100 CUP override.
+	dev2, err := fx.st.CreateDevice(ctx, "Redmi 8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.st.ApplyTelemetry(ctx, dev2.ID, storeTelemetryPresentFalse()); err != nil {
+		t.Fatal(err)
+	}
+	sims2, _ := fx.st.ListSimsByDevice(ctx, dev2.ID)
+	high := 100.0
+	one := 1.0
+	inactiveSim, err := fx.st.UpdateSim(ctx, sims2[0].ID, simStoreUpdateInactive(&one, &high))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("inactive sim id=%d active=%v present=%v override=%v", inactiveSim.ID, inactiveSim.IsActive, inactiveSim.IsPresent, *inactiveSim.SaldoPriceCUPOverride)
+
+	app := fx.app
+	app.DailyBudgetCUP = 50
+	updated, err := fx.st.UpdateApp(ctx, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.app = updated
+	// Actual routing can only pick the active titular SIM at 1 CUP per SMS.
+	_, e := fx.send(t, "+5355559061", "login", "budget-inactive")
+	t.Logf("send with 50 CUP budget and only 1-CUP eligible SIM: %+v", e)
+	if e == nil {
+		t.Fatalf("expected a false rejection to demonstrate the bug, but send succeeded")
+	}
+	if e.Code != "app_budget_exceeded" {
+		t.Fatalf("unexpected error %+v", e)
+	}
+}

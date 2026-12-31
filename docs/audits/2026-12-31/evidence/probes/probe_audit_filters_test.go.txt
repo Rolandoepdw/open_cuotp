@@ -1,0 +1,31 @@
+package web
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/store"
+)
+
+func TestProbeLogFiltersInvertedDatesNotReflected(t *testing.T) {
+	settings := store.Settings{Timezone: "America/Havana"}
+	req := httptest.NewRequest(http.MethodGet, "/logs?from=2026-12-31&to=2026-12-01", nil)
+	f, warn := parseLogFilters(req, settings)
+	t.Logf("PROBE inverted log dates: f.From=%s f.To=%s warn=%q FromMs(date)=%s ToMs(date)=%s",
+		f.From, f.To, warn, timeFromMs(f.FromMs, settings), timeFromMs(f.ToMs-1, settings))
+	if !(f.From == "2026-12-31" && f.To == "2026-12-01") {
+		t.Fatalf("expected form values left inverted, got from=%s to=%s", f.From, f.To)
+	}
+}
+
+func TestProbeMetricsRangeDSTOffByOne(t *testing.T) {
+	settings := store.Settings{Timezone: "America/Havana"}
+	// 93 calendar days inclusive, spanning DST start (Mar 8 2026).
+	req := httptest.NewRequest(http.MethodGet, "/metrics?from=2026-03-01&to=2026-06-01", nil)
+	f, warn := parseMetricsFilters(req, settings)
+	t.Logf("PROBE metrics 2026-03-01..2026-06-01 (93 calendar days): adjusted from=%s warn=%q", f.From, warn)
+	req2 := httptest.NewRequest(http.MethodGet, "/metrics?from=2026-03-01&to=2026-05-31", nil)
+	f2, warn2 := parseMetricsFilters(req2, settings)
+	t.Logf("PROBE metrics 2026-03-01..2026-05-31 (92 calendar days): adjusted from=%s warn=%q", f2.From, warn2)
+}

@@ -1,0 +1,30 @@
+package service
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestProbeSettingsDigitsChangeBreaksExistingTemplate(t *testing.T) {
+	fx := newSvcFixture(t)
+	ctx := context.Background()
+	// 159-character body valid for 6 digits (the fixture uses global digits=6).
+	body := strings.Repeat("a", 159-6) + "{code}"
+	if _, err := fx.st.UpdateTemplate(ctx, fx.tpl.ID, "login", "Login", body); err != nil {
+		t.Fatalf("update template: %v", err)
+	}
+	if res, e := fx.send(t, "+5355550200", "login", "tmpl-ok"); e != nil {
+		t.Fatalf("send with 6 digits should work: res=%+v err=%+v", res, e)
+	}
+	settings, _ := fx.st.GetSettings(ctx)
+	settings.OTPCodeDigits = 8
+	if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+	_, e := fx.send(t, "+5355550201", "login", "tmpl-broken")
+	t.Logf("PROBE after raising digits to 8: %+v", e)
+	if e == nil || e.Status != 500 || e.Code != "template_invalid" {
+		t.Fatalf("expected 500 template_invalid, got %+v", e)
+	}
+}

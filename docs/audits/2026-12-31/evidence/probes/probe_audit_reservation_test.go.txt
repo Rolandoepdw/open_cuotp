@@ -1,0 +1,79 @@
+package pool
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/store"
+)
+
+func TestProbeAmbiguousJobReleasesSimReservationAndBreaksDailyLimit(t *testing.T) {
+	fx := newPoolFixture(t)
+	fx.m.SetTimings(time.Second, 120*time.Millisecond, 2*time.Second)
+	ctx := context.Background()
+	dev, sim := fx.addDevice("Titular", "+5355550801", &fx.app.ID)
+	// Force the SIM daily limit to 1 and device max_inflight to 1.
+	if _, err := fx.st.UpdateSim(ctx, sim.ID, store.SimUpdate{
+		PhoneNumber: "+5355550801", IsActive: true, DailyLimit: 1, MinIntervalSeconds: 0, TitularAppID: &fx.app.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.st.UpdateDevice(ctx, dev.ID, dev.Name, 1); err != nil {
+		t.Fatal(err)
+	}
+	w := fx.connect(dev.ID)
+	w.hello()
+
+	// Job 1: worker accepts + receives commit, then goes silent (ambiguous).
+	otp1, job1 := fx.createJob("+5355550800")
+	ch1 := fx.dispatch(job1, "+5355550800")
+	offer1 := w.read(2 * time.Second)
+	expectType(t, offer1, TypeJobOffer)
+	att1 := offer1["attempt_id"].(string)
+	w.send(map[string]any{"type": TypeJobAccept, "job_id": job1, "attempt_id": att1})
+	expectType(t, w.read(2*time.Second), TypeJobCommit)
+	w.send(map[string]any{"type": TypeJobStarted, "job_id": job1, "attempt_id": att1})
+	out1 := awaitOutcome(t, ch1)
+	if out1.Status != OutcomePending {
+		t.Fatalf("job1 outcome = %+v, want pending", out1)
+	}
+	j1, _ := fx.st.GetJob(ctx, job1)
+	t.Logf("PROBE after ambiguous job1: job1.status=%s attempts_open? sim=%d", j1.Status, sim.ID)
+
+	// Job 2: dispatched while job1 is still queued/committed on the same SIM.
+	_, job2 := fx.createJob("+5355550802")
+	ch2 := fx.dispatch(job2, "+5355550802")
+	offer2, err := w.tryRead(500 * time.Millisecond)
+	if err != nil {
+		t.Fatalf("expected second offer despite ambiguous first job, got err=%v", err)
+	}
+	expectType(t, offer2, TypeJobOffer)
+	att2 := offer2["attempt_id"].(string)
+	w.send(map[string]any{"type": TypeJobAccept, "job_id": job2, "attempt_id": att2})
+	expectType(t, w.read(2*time.Second), TypeJobCommit)
+	w.send(map[string]any{"type": TypeJobSent, "job_id": job2, "attempt_id": att2, "result_code": -1})
+	if out2 := awaitOutcome(t, ch2); out2.Status != OutcomeSent {
+		t.Fatalf("job2 outcome = %+v", out2)
+	}
+
+	// Late SENT replay from job 1 arrives after job 2 completed.
+	w.send(map[string]any{"type": TypeJobSent, "job_id": job1, "attempt_id": att1, "result_code": -1})
+	waitFor(t, "late job1 sent", func() bool {
+		j, _ := fx.st.GetJob(ctx, job1)
+		return j.Status == "sent"
+	})
+	now := time.Now()
+	start, end := func() (int64, int64) {
+		s, _ := fx.st.GetSettings(ctx)
+		return s.DayBounds(now)
+	}()
+	usage, _ := fx.st.SimUsageForRange(ctx, start, end)
+	j2, _ := fx.st.GetJob(ctx, job2)
+	j1b, _ := fx.st.GetJob(ctx, job1)
+	t.Logf("PROBE daily_limit=1 sim usage after both sent: sent=%d (limit 1) job1=%s job2=%s", usage[sim.ID].Sent, j1b.Status, j2.Status)
+	if usage[sim.ID].Sent < 2 {
+		t.Fatalf("expected SIM daily limit overrun (2 sent), got %d", usage[sim.ID].Sent)
+	}
+	_ = otp1
+}

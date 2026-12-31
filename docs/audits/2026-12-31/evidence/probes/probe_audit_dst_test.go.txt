@@ -1,0 +1,26 @@
+package web
+
+import (
+	"regexp"
+	"testing"
+)
+
+func TestProbeMetricsSingleDayDSTLabel(t *testing.T) {
+	env := newTestEnv(t)
+	status, body := env.get("/metrics?from=2026-03-08&to=2026-03-08")
+	if status != 200 {
+		t.Fatalf("status=%d", status)
+	}
+	re := regexp.MustCompile(`class="metrics-range">([^<]+)<`)
+	m := re.FindStringSubmatch(body)
+	label := ""
+	if len(m) > 1 {
+		label = m[1]
+	}
+	barRe := regexp.MustCompile(`class="bar-label">([^<]+)<`)
+	bars := barRe.FindAllStringSubmatch(body, -1)
+	t.Logf("PROBE metrics single day 2026-03-08 RangeLabel=%q barLabels=%v", label, bars)
+	if label != "08 mar 2026 → 08 mar 2026" {
+		t.Fatalf("expected 08 mar range label, got %q", label)
+	}
+}

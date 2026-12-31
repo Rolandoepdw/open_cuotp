@@ -1,0 +1,31 @@
+package store
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestProbeDST(t *testing.T) {
+	s := Settings{Timezone: "America/Havana"}
+	loc, _ := time.LoadLocation("America/Havana")
+	for _, ts := range []time.Time{
+		time.Date(2026, 3, 8, 12, 0, 0, 0, loc),  // DST spring forward day
+		time.Date(2026, 11, 1, 12, 0, 0, 0, loc), // fall back day
+		time.Date(2026, 3, 7, 12, 0, 0, 0, loc),
+		time.Date(2026, 11, 2, 12, 0, 0, 0, loc),
+	} {
+		start, end := s.DayBounds(ts)
+		sp := time.UnixMilli(start).In(loc)
+		ep := time.UnixMilli(end).In(loc)
+		fmt.Printf("t=%s -> start=%s end=%s hours=%.2f\n", ts.Format(time.RFC3339), sp.Format(time.RFC3339), ep.Format(time.RFC3339), float64(end-start)/3600000)
+	}
+	// What does Go return for nonexistent/ambiguous local midnight?
+	for _, d := range []struct{ y int; m time.Month; day int }{{2026, 3, 8}, {2026, 11, 1}} {
+		tm := time.Date(d.y, d.m, d.day, 0, 0, 0, 0, loc)
+		fmt.Printf("time.Date(%d-%02d-%02d 00:00) = %s (unix %d)\n", d.y, d.m, d.day, tm.Format(time.RFC3339), tm.Unix())
+		fmt.Printf("  AddDate(0,0,1) = %s\n", tm.AddDate(0, 0, 1).Format(time.RFC3339))
+		nextMid := time.Date(d.y, d.m, d.day+1, 0, 0, 0, 0, loc)
+		fmt.Printf("  time.Date(next day 00:00) = %s (delta prev midnight %.2f h)\n", nextMid.Format(time.RFC3339), nextMid.Sub(tm).Hours())
+	}
+}
