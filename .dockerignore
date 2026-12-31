@@ -4,6 +4,9 @@
 data
 .tmp
 android
-web/node_modules
+node_modules
+.railway
+package.json
+package-lock.json
 *.md
 !README.md

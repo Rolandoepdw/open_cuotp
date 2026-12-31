@@ -26,6 +26,7 @@ android/keystore.properties
 *.iml
 
 #tooling
+/node_modules/
 .DS_Store
 Thumbs.db
 *.log
