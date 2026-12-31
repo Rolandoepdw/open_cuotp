@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/Rolandoepdw/open_cuotp/internal/otp"
 )
@@ -309,6 +308,11 @@ func (s *Store) ApplyTelemetry(ctx context.Context, deviceID int64, t Telemetry)
 		if err != nil {
 			return err
 		}
+		// Only reconcile SIM slots when the worker sent a SIM report. A
+		// heartbeat without sims must not mark existing SIMs absent.
+		if t.Sims == nil {
+			return nil
+		}
 		for slot := 0; slot <= 1; slot++ {
 			r, ok := bySlot[slot]
 			present := 0
@@ -541,9 +545,13 @@ func (s *Store) SimUsageForRange(ctx context.Context, startMs, endMs int64) (map
 	return out, rows.Err()
 }
 
-// LastSentAtBySim returns the latest sent timestamp per SIM in the range.
-func DayRangeFor(t time.Time, loc *time.Location) (int64, int64) {
-	local := t.In(loc)
-	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-	return start.UnixMilli(), start.AddDate(0, 0, 1).UnixMilli()
+// TitularSimIDForApp returns the SIM currently designated titular for the app,
+// or 0 when none is assigned.
+func (s *Store) TitularSimIDForApp(ctx context.Context, appID int64) (int64, error) {
+	var id sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM sims WHERE titular_app_id = ?`, appID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id.Int64, err
 }
