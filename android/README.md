@@ -2,7 +2,7 @@
 
 Worker nativo Kotlin (`com.opencuotp.worker`), `minSdk 26`, `targetSdk 36`, sin Google
 Play Services. APK debug permiten `ws://`; release exige `wss://`. Versión actual
-`1.0.2` (`versionCode 3`).
+`1.0.3` (`versionCode 4`).
 
 ## Interface
 
@@ -14,7 +14,12 @@ Play Services. APK debug permiten `ws://`; release exige `wss://`. Versión actu
   ajuste del sistema.
 - `service.WorkerService` — foreground service `specialUse`, `directBootAware`, wake lock
   parcial, OkHttp WebSocket con `Authorization: Bearer`, heartbeat 15 s, backoff 1.5→30 s
-  con jitter, callback de red, recuperación de jobs `committed`.
+  con jitter, callback de red, watchdog de handshake de 15 s (solo durante la conexión;
+  no afecta al socket ya abierto) y generaciones de intento para ignorar callbacks de
+  sockets viejos. Recupera jobs `committed` solo después de `welcome`/`config` (con
+  `server_time` conocido) en cada reconexión. Un 401/403 persiste `authRejected` y
+  detiene el servicio sin bucle de reintentos. La notificación refleja «Conectado y
+  escuchando» si ya estaba conectado.
 - `service.BootReceiver` — `LOCKED_BOOT_COMPLETED`, `BOOT_COMPLETED`,
   `QUICKBOOT_POWERON` y `MY_PACKAGE_REPLACED` → `WorkerService.ensureRunning` si está
   emparejado y habilitado. `directBootAware`.
@@ -26,9 +31,14 @@ Play Services. APK debug permiten `ws://`; release exige `wss://`. Versión actu
   presencia, señal 0–4).
 - `data.Prefs` — SharedPreferences en almacenamiento **protegido por dispositivo**;
   migra una sola vez el pairing desde almacenamiento cifrado por credencial cuando el
-  usuario desbloquea tras actualizar. El token nunca se registra en logs.
+  usuario desbloquea tras actualizar. Guarda `authRejected` (persistido en 401/403;
+  `ensureRunning` no arranca si está activo; se limpia al re-emparejar/desvincular/cambiar
+  URL). El token nunca se registra en logs.
 - `data.JobStore` — SQLite en almacenamiento **protegido por dispositivo** (`attempt_id`
-  PK) con estados `accepted → committed → sending → sent → delivered | failed`.
+  PK) con estados `accepted → committed → sending (posiblemente ambiguo) → sent →
+  delivered | failed`. `markSent`/`markSendFailed` registran `sent_code` aunque ya exista
+  recibo de entrega; `listReplayable` toma los 500 terminales más recientes y los devuelve
+  en orden cronológico; `touchSending` refresca `updated_at` sin cerrar filas ambiguas.
 - `net.Wire` — JSON de protocolo; `jobEvents` reconstruye el prefijo idempotente.
 
 ## Invariants
@@ -37,14 +47,23 @@ Play Services. APK debug permiten `ws://`; release exige `wss://`. Versión actu
   sola vez (`JobStore.markSending`); `recoverCommittedJobs` solo retoma `committed`.
 - `job_commit` repetido no reenvía; se ignora la transición si ya no está `accepted`.
 - `SENT` exitoso = resultCode `RESULT_OK (-1)` o `0`; cualquier otro guarda
-  `sent_result_<code>` y reporta `job_failed`. `DELIVERED` análogo; los códigos crudos se
-  reportan como `result_code` / `receipt_code`.
+  `sent_code` y `sent_result_<code>` (o conserva el estado `delivered` si el recibo de
+  entrega llegó antes) y reporta `job_failed` si el envío sigue en curso. El código crudo
+  se reporta siempre como `result_code`/`receipt_code` (el `0` es solo fallback legado si
+  nunca se recibió el broadcast SENT). `DELIVERED` análogo.
+- Una fila `sending` más vieja que 120 s es **ambigua**: no se convierte en
+  `job_failed("interrupted")` ni se reenvía; un SENT/DELIVERED tardío aún la resuelve y
+  el servidor la cierra por expiración con gracia. `failed` sin recibo de entrega reporta
+  `job_failed` con el motivo (`sent_result_<code>`, `expired`, etc.).
 - No existe flag `synced`: todos los estados terminales (`sent`, `delivered`, `failed`)
-  actualizados en las últimas 24 h se reenvían en orden en cada reconexión; el servidor
-  es idempotente por `attempt_id` y reconcilia un `DELIVERED` que llegue antes del
-  `SENT`. Las filas terminales se podan a los 7 días; las `accepted` viejas a la hora.
+  actualizados en las últimas 24 h se reenvían en orden en cada reconexión; si hay más de
+  500 se conservan los 500 **más recientes**. El servidor es idempotente por `attempt_id`
+  y reconcilia un `DELIVERED` que llegue antes del `SENT`. Las filas terminales se podan
+  a los 7 días, las `accepted` viejas a la hora, y la poda también corre en cada heartbeat.
 - Un `job_offer` vencido se rechaza usando la hora del servidor (`server_time`);
-  nunca se envía un OTP expirado.
+  nunca se envía un OTP expirado. La recuperación de `committed` y el chequeo de
+  expiración en esa ruta esperan a que `server_time` esté disponible; al expirar se emite
+  el estado de inmediato (`pushJobState`).
 - Antes del primer desbloqueo solo se usa almacenamiento protegido por dispositivo y
   componentes `directBootAware`; con la SIM PIN-locked el worker puede conectar pero
   `SmsManager` no tendrá una suscripción utilizable hasta introducir el PIN.

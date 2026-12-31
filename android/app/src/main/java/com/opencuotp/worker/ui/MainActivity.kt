@@ -161,7 +161,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        if (prefs.paired && prefs.workerEnabled) WorkerService.ensureRunning(this)
+        if (prefs.paired && prefs.workerEnabled && !prefs.authRejected) WorkerService.ensureRunning(this)
         refreshUi()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
@@ -374,6 +374,7 @@ class MainActivity : AppCompatActivity() {
         }
         prefs.serverUrl = base
         prefs.wsUrl = UrlTools.wsUrlFromBase(base)
+        prefs.authRejected = false
         prefs.workerEnabled = true
         stopService(Intent(this, WorkerService::class.java))
         WorkerLog.add("URL actualizada: $base")
@@ -442,6 +443,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleService() {
         if (!prefs.paired) return
+        if (prefs.authRejected) {
+            showMessage("El token fue rechazado. Desvincula el teléfono y vuelve a emparejarlo.", true)
+            refreshUi()
+            return
+        }
         if (prefs.workerEnabled) {
             prefs.workerEnabled = false
             stopService(Intent(this, WorkerService::class.java))
@@ -475,8 +481,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val status = WorkerLog.status
-        val tokenRejected = paired && status == "Token rechazado"
-        val connected = paired && prefs.workerEnabled && status == "Conectado"
+        val tokenRejected = paired && (prefs.authRejected || status == "Token rechazado")
+        val connected = paired && prefs.workerEnabled && !tokenRejected && status == "Conectado"
         tvConnState.text = when {
             !paired -> "Sin configurar"
             tokenRejected -> "Token rechazado"
@@ -485,7 +491,7 @@ class MainActivity : AppCompatActivity() {
         }
         tvConnDetail.text = when {
             !paired -> "Empareja este teléfono para empezar."
-            tokenRejected -> "Vuelve a emparejar o genera un código nuevo en el panel."
+            tokenRejected -> "Desvincula el teléfono y vuelve a emparejarlo con un código nuevo del panel."
             else -> "${prefs.deviceName} · ${prefs.wsUrl}"
         }
         tvStatusDot.setTextColor(
@@ -512,8 +518,12 @@ class MainActivity : AppCompatActivity() {
         setPermRow(tvPermBattery, "Batería sin restricciones", batteryOk)
         btnBattery.text = if (batteryOk) "Ajustes de la app" else "Batería sin límites"
 
-        btnServiceToggle.isEnabled = paired && !busy
-        btnServiceToggle.text = if (prefs.workerEnabled) "Detener servicio" else "Iniciar servicio"
+        btnServiceToggle.isEnabled = paired && !busy && !tokenRejected
+        btnServiceToggle.text = when {
+            tokenRejected -> "Token rechazado"
+            prefs.workerEnabled -> "Detener servicio"
+            else -> "Iniciar servicio"
+        }
         tvServiceState.text = when {
             !paired -> "Empareja el teléfono para activar el servicio."
             tokenRejected -> "El servidor rechazó el token. Desvincula y empareja de nuevo, o genera otro código en el panel."
@@ -536,7 +546,7 @@ class MainActivity : AppCompatActivity() {
         btnPair.isEnabled = !value
         btnScan.isEnabled = !value
         etCode.isEnabled = !value
-        btnServiceToggle.isEnabled = !value && prefs.paired
+        btnServiceToggle.isEnabled = !value && prefs.paired && !prefs.authRejected
     }
 
     private fun showMessage(text: String, error: Boolean) {

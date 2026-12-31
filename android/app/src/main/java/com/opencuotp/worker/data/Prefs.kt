@@ -83,6 +83,19 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("worker_enabled", true)
         set(value) = sp.edit().putBoolean("worker_enabled", value).apply()
 
+    /** True after the server rejected the device token (401/403) until re-pair, unpair or URL change. */
+    var authRejected: Boolean
+        get() = sp.getBoolean(KEY_AUTH_REJECTED, false)
+        set(value) = sp.edit().putBoolean(KEY_AUTH_REJECTED, value).apply()
+
+    /** Persists a 401/403 rejection together with disabling the worker. */
+    fun markAuthRejected() {
+        sp.edit()
+            .putBoolean(KEY_AUTH_REJECTED, true)
+            .putBoolean("worker_enabled", false)
+            .commit()
+    }
+
     val paired: Boolean
         get() = deviceToken.isNotEmpty() && wsUrl.isNotEmpty()
 
@@ -95,6 +108,7 @@ class Prefs(context: Context) {
             .putString("device_name", name)
             .putLong("heartbeat_ms", heartbeatMs.coerceIn(5_000L, 120_000L))
             .putBoolean("worker_enabled", true)
+            .putBoolean(KEY_AUTH_REJECTED, false)
             .putBoolean(KEY_MIGRATED, true)
             .apply()
     }
@@ -105,12 +119,14 @@ class Prefs(context: Context) {
             .remove("device_token")
             .remove("device_id")
             .remove("device_name")
+            .putBoolean(KEY_AUTH_REJECTED, false)
             .apply()
     }
 
     private companion object {
         const val FILE_NAME = "opencuotp_worker"
         const val KEY_MIGRATED = "storage_migrated_v2"
+        const val KEY_AUTH_REJECTED = "auth_rejected"
         val migrationLock = Any()
     }
 }

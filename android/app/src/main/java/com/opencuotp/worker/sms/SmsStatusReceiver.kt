@@ -26,7 +26,7 @@ class SmsStatusReceiver : BroadcastReceiver() {
                         changed = store.markSent(attemptId, rawCode)
                         label = "SMS aceptado por la red (SENT $rawCode)"
                     } else {
-                        changed = store.markFailed(attemptId, "sent_result_$rawCode")
+                        changed = store.markSendFailed(attemptId, rawCode)
                         label = "Fallo al enviar SMS (SENT $rawCode)"
                     }
                 }
