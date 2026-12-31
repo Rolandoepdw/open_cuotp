@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -440,7 +441,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	if err := dec.Decode(dst); err != nil {
 		return errors.New("cuerpo JSON inválido")
 	}
-	if err := dec.Decode(&struct{}{}); err == nil {
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return errors.New("cuerpo JSON inválido")
 	}
 	return nil

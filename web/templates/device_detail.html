@@ -49,7 +49,7 @@
               <div class="field">
                 <label for="sim-app-{{.Sim.ID}}">App titular</label>
                 <select id="sim-app-{{.Sim.ID}}" name="titular_app_id">
-                  <option value="">Pool compartido (sin titular)</option>
+                  <option value="">Pool compartido</option>
                   {{range $.Apps}}<option value="{{.ID}}" {{if eq $sv.TitularAppIDValue .ID}}selected{{end}}>{{.Name}}</option>{{end}}
                 </select>
                 <span class="hint">Solo una SIM titular por app; al elegirla se libera la anterior.</span>

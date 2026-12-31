@@ -97,7 +97,19 @@
     var warnEl = form.querySelector("[data-tpl-warn]");
     var raw = bodyInput.value || "";
     var rendered = raw.replace(/\{code\}/g, "000000").replace(/\{minutes\}/g, "5");
-    if (bubble) bubble.textContent = rendered || "Tu vista previa aparecerá aquí.";
+    if (!raw.trim()) {
+      if (bubble) bubble.textContent = "";
+      if (countEl) {
+        countEl.textContent = "";
+        countEl.classList.remove("is-over");
+      }
+      if (warnEl) {
+        warnEl.textContent = "";
+        warnEl.classList.remove("is-visible");
+      }
+      return;
+    }
+    if (bubble) bubble.textContent = rendered;
     if (countEl) countEl.textContent = rendered.length + " / 160";
     if (warnEl) {
       var message = "";

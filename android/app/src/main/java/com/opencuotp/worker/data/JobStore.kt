@@ -177,7 +177,7 @@ class JobStore(context: Context) :
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update(
-            "jobs", values, "attempt_id = ? AND state = 'sent'", arrayOf(attemptId)
+            "jobs", values, "attempt_id = ? AND state IN ('sending','sent')", arrayOf(attemptId)
         ) > 0
     }
 

@@ -41,7 +41,10 @@ object Wire {
                 events += delivered(job)
             }
             "failed" -> {
-                if (job.sentCode != null) {
+                // A delivery receipt (success or failure) can arrive before the
+                // SENT broadcast is processed; a delivery code proves the SMS
+                // left the phone, so replay the SENT prefix too.
+                if (job.sentCode != null || job.deliveryCode != null) {
                     events += started(job)
                     events += sent(job)
                     events += deliveryFailed(job)

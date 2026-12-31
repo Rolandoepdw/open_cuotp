@@ -1,0 +1,284 @@
+# OpenCuOTP
+
+Servicio OTP personal para apps propias (KHouse y futuras) que envía códigos por SMS a
+números cubanos `+53` usando teléfonos Android propios como centralita. Sin pasarelas
+externas de SMS.
+
+- **Backend + dashboard:** Go, SQLite, HTML server-rendered con HTMX. Un solo binario.
+- **Worker Android:** Kotlin nativo, WebSocket persistente, dual SIM, cola local y
+  reporte de `SENT` / `DELIVERED`.
+- **Producción inicial:** Railway Free (US East) con volumen persistente `/data`.
+  URL actual: <https://opencuotp-production.up.railway.app>.
+  Configuración IaC en [`.railway/railway.ts`](.railway/railway.ts).
+
+Diseño técnico completo: [`docs/design/opencuotp-v1.md`](docs/design/opencuotp-v1.md).
+
+## Arquitectura
+
+```
+ App cliente (KHouse)                 Admin (navegador)
+        │ X-API-Key + Idempotency-Key          │ sesión + CSRF
+        ▼                                      ▼
+ ┌──────────────────────── OpenCuOTP (Go) ────────────────────────┐
+ │  /v1/otp/send  /v1/otp/verify  /v1/otp/requests/{id}            │
+ │  Dashboard HTMX: resumen, apps, teléfonos, registros, métricas, │
+ │  ajustes.                                                       │
+ │  OTP service ── límites, costo saldo→CUP, HMAC + AES-GCM        │
+ │  Pool manager ── selección de SIM, handshake, failover         │
+ │  SQLite (/data/opencuotp.db)                                    │
+ └───────────────▲─────────────────────────────────────────────────┘
+                 │ WSS /ws/worker (Bearer device token)
+       ┌─────────┴──────────┐
+       │ Redmi 15 (2 SIM)   │  ... futuros teléfonos
+       │ Worker Android     │  heartbeat 15 s · SmsManager · receipts
+       └────────────────────┘
+```
+
+## Lógica de negocio
+
+1. **Enviar OTP** — `POST /v1/otp/send` valida app activa, teléfono E.164 permitido,
+   `purpose` con plantilla, cooldown por destinatario, máximo diario por destinatario,
+   cuota diaria por app, tope global de SMS y presupuestos en CUP. Genera un código de
+   6 dígitos con `crypto/rand`, guarda su HMAC y su texto cifrado (AES-GCM) solo mientras
+   está pendiente, crea un `sms_job` y lo despacha.
+2. **Selección de SIM** — unidad de ruteo = SIM. Orden:
+   1. SIM titular de la app.
+   2. SIM del pool compartido (sin app titular).
+   3. SIM titular de otra app, solo si `allow_cross_app_fallback` está activo.
+   Dentro de cada nivel gana la de menor utilización `enviados_hoy / daily_limit`.
+   Se exige dispositivo activo y en línea, SIM activa, presente, con número, cupo
+   restante, dispositivo bajo `max_inflight` e intervalo mínimo por SIM.
+3. **Handshake sin duplicados** — `job_offer` → worker persiste y responde
+   `job_accept`/`job_reject` → `job_commit` → `job_started` → `SmsManager` →
+   `job_sent`/`job_failed` → más tarde `job_delivered`/`job_delivery_failed`.
+   Solo se reasigna **antes** de que el commit haya sido encolado; después es ambiguo y
+   no se reenvía. El worker reintenta y reconcilia por `attempt_id` al reconectar.
+4. **Verificar** — `POST /v1/otp/verify` con `request_id` + código: comparación en tiempo
+   constante, máximo de intentos, un solo uso, expiración y bloqueo. `verified` pertenece
+   a la solicitud OTP, nunca al estado del SMS.
+5. **Estados reales** — `SENT` = entregado al operador; `DELIVERED` = recibo del
+   operador (puede llegar tarde o no llegar). Un envío sin recibo no se marca como
+   fallido: queda «Enviado» / «sin confirmación».
+
+### Costos en saldo y CUP
+
+Los SMS se pagan con **saldo** y el saldo se compra con **CUP**:
+
+- Global: **precio de un SMS en saldo** (`sms_price_saldo`, por defecto `1.00`) y
+  **valor de 1 saldo en CUP** (`saldo_price_cup`, por defecto `1.00`).
+- Overrides opcionales por SIM para ambos valores (útil si un plan tiene otra tarifa).
+- `costo_cup = redondear(precio_sms_saldo × valor_saldo_cup, 4)`.
+- Al confirmarse `SENT`, cada job guarda una **foto** de `cost_saldo` y `cost_cup`. Los
+  cambios de tarifa no alteran el histórico.
+- El gasto del dashboard suma esas fotos por app, SIM y teléfono. El presupuesto diario
+  se comprueba con el costo global estimado (conservador).
+
+### Límites configurables desde el dashboard
+
+| Nivel | Ajustes |
+|---|---|
+| Global | Interruptor de envío; prefijos permitidos; timezone; TTL OTP (30–3600 s); dígitos (4–8); intentos (1–20); cooldown por destinatario; máximo OTP/destinatario/día; tope diario global de SMS; presupuesto diario global CUP; precio SMS en saldo; valor del saldo en CUP; fallback entre apps. |
+| App | Overrides de TTL e intentos (vacío = hereda); cuota diaria de SMS (0 = sin cuota); presupuesto diario CUP (0 = sin presupuesto); plantillas por `purpose`. |
+| SIM | Número; activa; límite diario de SMS; intervalo mínimo; overrides de costo (saldo y CUP); app titular (o pool). |
+| Dispositivo | Nombre; máximo de envíos concurrentes; pausar/reanudar; revocar; generar nuevo emparejamiento. |
+
+Los límites por destinatario (cooldown y máximo diario) son globales entre todas las apps.
+
+## API pública
+
+Encabezados: `X-API-Key` y, en `send`, `Idempotency-Key` obligatorio.
+
+### `POST /v1/otp/send`
+
+```bash
+curl -sS -X POST https://opencuotp-production.up.railway.app/v1/otp/send \
+  -H "X-API-Key: <API_KEY>" \
+  -H "Idempotency-Key: login-7f3a-001" \
+  -H "Content-Type: application/json" \
+  -d '{"phone":"+5355551234","purpose":"login","reference":"usuario-42"}'
+```
+
+Respuestas:
+
+- `200 {"request_id":"otp_...","status":"sent","expires_in_seconds":300}` — SMS entregado a
+  la red.
+- `202 {"request_id":"otp_...","status":"pending","expires_in_seconds":...}` — resultado
+  ambiguo (p. ej. se perdió el socket tras el commit). Consulta
+  `GET /v1/otp/requests/{id}`; no hagas otro envío con la misma key.
+- `429` `cooldown` (con `retry_after_seconds`), `recipient_daily_limit`,
+  `app_daily_limit`, `app_budget_exceeded`, `global_daily_limit`, `global_budget_exceeded`.
+- `503 no_device` / `sending_disabled`; `502 send_failed` con `failure_code`;
+  `409 idempotency_conflict`; `400` de validación (`invalid_phone`, `disallowed_prefix`,
+  `unknown_purpose`, `invalid_purpose`, `invalid_idempotency_key`, `invalid_reference`).
+
+Repetir la misma `Idempotency-Key` con el mismo `phone`+`purpose` devuelve la misma
+solicitud y **nunca** envía otro SMS. Con otro `phone`/`purpose` responde `409`.
+
+### `POST /v1/otp/verify`
+
+```bash
+curl -sS -X POST https://opencuotp-production.up.railway.app/v1/otp/verify \
+  -H "X-API-Key: <API_KEY>" -H "Content-Type: application/json" \
+  -d '{"request_id":"otp_...","code":"482910"}'
+```
+
+- `200 {"verified":true,"request_id":"otp_..."}` (idempotente si se repite).
+- `400 invalid_code` + `attempts_remaining`; `429 too_many_attempts`; `410 otp_expired`;
+  `409 otp_unavailable` (el SMS no llegó a enviarse); `404 request_not_found`.
+
+### `GET /v1/otp/requests/{id}`
+
+```json
+{"request_id":"otp_...","status":"pending","send_status":"delivered","purpose":"login","verified":false,"expires_in_seconds":294}
+```
+
+`status` ∈ `pending|verified|expired|locked|failed`; `send_status` ∈
+`queued|sent|delivered|failed`.
+
+Formato de error: `{"error":"code","message":"texto", ...extras}`.
+
+## Worker Android
+
+APK release firmado: `android/app/build/outputs/apk/release/app-release.apk`.
+Paquete: `com.opencuotp.worker` · `versionName 1.0.0` · `minSdk 26` · `targetSdk 36`.
+
+Funcionamiento:
+
+- Servicio en primer plano (`specialUse`) + wake lock parcial + arranque tras reinicio
+  (`BOOT_COMPLETED`) mientras esté emparejado y habilitado.
+- WebSocket WSS con `Authorization: Bearer <device_token>`, heartbeat cada 15 s,
+  reconexión con backoff exponencial + jitter y reacción a cambios de red.
+- Cola local SQLite por `attempt_id`; recupera jobs `committed` tras morir el proceso;
+  reenvía estados no sincronizados al reconectar.
+- Envía con el `SmsManager` de la suscripción de la ranura indicada (`createForSubscriptionId`)
+  y `PendingIntent` explícitos para `SENT` y `DELIVERED`. Clasifica éxito como
+  `RESULT_OK (-1)` o `0`; guarda el código crudo.
+- Teléfonos: HUD de estado, vinculación por QR (`journeyapps` ZXing) o URL+código,
+  checklist de permisos, solicitud de batería sin restricciones y accesos directos a
+  ajustes de la app (autostart Xiaomi), botón iniciar/detener servicio, desvincular y
+  registro de actividad.
+
+### Instalar y emparejar
+
+1. En el panel: **Teléfonos → Agregar teléfono**. Se muestra un QR y un código de un solo
+   uso (vence en 15 min).
+2. Instala el APK en el Android. En HyperOS/MIUI, al instalar por USB puede aparecer el
+   diálogo **Install via USB**; márcalo y pulsa *Install* (o activa *Instalar vía USB*
+   en Opciones de desarrollador). El APK debug permite `ws://` para LAN; el release exige
+   `wss://`.
+3. Abre **OpenCuOTP Worker**, pulsa **Escanear QR** (o escribe URL y código) y **Vincular**.
+4. Concede SMS, Teléfono, Notificaciones y Cámara. Desactiva la optimización de batería
+   y, en Xiaomi, activa Autostart y «Sin restricciones»; bloquea la app en Recientes.
+5. El worker se conecta y reporta las dos ranuras SIM. En el panel configura cada SIM:
+   número, límite diario, intervalo, costo y app titular; actívala.
+6. Verifica en el panel que el teléfono aparece **En línea** y las SIM **Detectadas**.
+
+El servidor marca el dispositivo fuera de línea tras 30 s sin heartbeat (comprobado cada
+2 s). `POST /api/worker/pair` es el único endpoint público del worker; el WebSocket se
+autentica con el token emitido.
+
+### Compilar
+
+```powershell
+cd android
+.\gradlew.bat assembleDebug      # permite cleartext ws:// (pruebas LAN)
+.\gradlew.bat assembleRelease    # firmado con android/keystore.properties si existe
+```
+
+Requisitos: JDK 17, Android SDK (compileSdk 36). Versiones: AGP 9.3.1, Kotlin 2.4.20,
+Gradle 9.5.0. La firma release usa `android/keystore/opencuotp-release.jks` y
+`android/keystore.properties` (ambos ignorados por Git; respáldalos).
+
+## Backend local
+
+```powershell
+Copy-Item .env.example .env   # edita ADMIN_PASSWORD
+go run ./cmd/opencuotp
+```
+
+- Dashboard: <http://localhost:8080> (usuario `admin` por defecto).
+- `.env` leído por `godotenv`; variables de entorno reales tienen prioridad.
+- SQLite en `DATABASE_PATH` (por defecto `./data/opencuotp.db`).
+- Crear el primer admin: al arrancar sin admins, usa `ADMIN_USERNAME` (default `admin`)
+  y `ADMIN_PASSWORD` (mínimo 8 caracteres). Si ya existe un admin, no se sobrescribe.
+- `PUBLIC_URL` se usa para el QR y `ws_url`; `COOKIE_SECURE=true` en HTTPS.
+- `LOG_LEVEL=debug|info|warn|error`.
+
+## Despliegue Railway
+
+- Proyecto `opencuotp`, servicio `opencuotp`, región `us-east4-eqdc4a`, réplica 1,
+  volumen `opencuotp-volume` (500 MB) montado en `/data`.
+- Dominio: `https://opencuotp-production.up.railway.app`; WS:
+  `wss://opencuotp-production.up.railway.app/ws/worker`.
+- Variables: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `DATABASE_PATH=/data/opencuotp.db`,
+  `PUBLIC_URL=https://opencuotp-production.up.railway.app`, `COOKIE_SECURE=true`.
+- IaC: `.railway/railway.ts` (SDK npm `railway`, variables no gestionadas por IaC).
+  `railway config plan` debe decir «up to date».
+- Deploy desde la raíz: `railway up -d -y` (sube snapshot y construye el `Dockerfile`).
+- Logs: `railway logs -d`. Healthcheck: `GET /healthz`.
+- La cuenta está en plan Trial/Free; al terminar el trial hay que bajar explícitamente a
+  Free para no quedar con deployments detenidos.
+
+Volumen y backups: SQLite vive en `/data/opencuotp.db`. Para respaldar, copia el archivo
+con la app detenida o usa `railway volume files`/SSH; el volumen Free está incluido.
+El servidor hace checkpoint WAL al cerrar ordenadamente (SIGTERM).
+
+## Tests y verificación
+
+```powershell
+go test -count=1 ./...
+go vet ./...
+cd android; .\gradlew.bat assembleDebug assembleRelease
+```
+
+Cobertura Go: `internal/otp` (códigos, HMAC, AES-GCM, teléfonos, plantillas GSM-7,
+tokens), `internal/store` (migraciones, settings, admin/sesiones, apps/API keys,
+plantillas, emparejamiento, telemetría, SIMs/titular, ciclo OTP/job/intentos, expiración,
+agregados), `internal/service` (envío, idempotencia, límites, presupuestos, overrides,
+verificación, estados), `internal/pool` (WebSocket real simulado: happy path, fallback,
+timeout de aceptación, ambiguo tras commit, desconexión, selección por niveles/uso,
+telemetría, offline) y `web` (login/CSRF, dashboard completo, pairing, API E2E con worker
+WebSocket, costos 1.5 saldo × 200 CUP = 300 CUP, CSV, pausa/reanudación, rate limit).
+
+## Estructura
+
+```
+cmd/opencuotp/          binario principal y apagado ordenado
+internal/config/        carga de entorno
+internal/otp/           primitivas puras: OTP, HMAC, cifrado, teléfono, plantillas GSM-7
+internal/store/         SQLite, migraciones, consultas y transacciones
+internal/service/       reglas de negocio de envío/verificación
+internal/pool/          hub WebSocket, protocolo worker, selección y failover
+web/                    HTTP API + dashboard embebido + tests E2E
+  templates/, static/   UI HTMX/CSS/JS/fuentes locales
+android/                worker Kotlin + Gradle + recursos
+.railway/railway.ts     infraestructura Railway
+docs/design/            documento de diseño v1
+docs/egm/               checklist, contratos y revisión EGM
+```
+
+## Decisiones y límites conocidos
+
+- Un solo administrador; no hay registro público ni multi-tenant.
+- SQLite con una conexión de escritura (suficiente para volumen personal).
+- El worker no es app de SMS predeterminada; Android puede limitar ráfagas de SMS de
+  apps no predeterminadas. Usa `daily_limit` conservadores y varios teléfonos.
+- Los recibos `DELIVERED` dependen del operador; pueden faltar o llegar tarde.
+- El fallback cambia el número remitente durante la contingencia; el SMS incluye el
+  nombre de la app.
+- Railway Free duerme el servicio sin tráfico saliente; los heartbeats del worker y sus
+  respuestas lo mantienen despierto mientras haya un teléfono conectado.
+- Android 14+ exige `POST_NOTIFICATIONS` para ver la notificación persistente; el
+  servicio funciona aunque se niegue, pero se recomienda concederlo.
+
+## Operación diaria
+
+1. Revisa **Resumen**: teléfonos en línea, SIM listas, fallos y gasto del día.
+2. **Teléfonos**: mantén las SIM activas, con número correcto y límite diario acorde a
+   tu plan; pausa o revoca equipos sospechosos.
+3. **Apps**: crea una app por servicio, guarda su API key, define plantillas por
+   `purpose` y cuotas/presupuestos.
+4. **Registros**: investiga un envío concreto (intentos, códigos crudos del operador,
+   costo). **Métricas**: exporta CSV por rango para estimar gasto real.
+5. **Ajustes**: sube o baja cooldowns, cuotas y topes según demanda y disponibilidad de
+   teléfonos; el interruptor global corta todo en emergencias.

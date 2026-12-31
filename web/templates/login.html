@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Entrar · OpenCuOTP</title>
   <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261231b">
 </head>
 <body class="login-body">
 <main class="login-shell">
@@ -49,7 +49,7 @@
         <input id="password" name="password" type="password" autocomplete="current-password" required {{if .Username}}autofocus{{end}}>
       </div>
       <button class="btn btn-primary btn-block" type="submit">Entrar <span class="btn-arrow" aria-hidden="true">→</span></button>
-      <p class="login-note">Sesión privada de OpenCuOTP. Si no recuerdas la contraseña, cámbiala con <code>ADMIN_PASSWORD</code> al reiniciar la base.</p>
+      <p class="login-note">Sesión privada de OpenCuOTP. La contraseña se cambia desde Ajustes una vez dentro.</p>
     </form>
   </section>
 </main>
@@ -59,7 +59,7 @@
 
 {{define "page_not_found"}}<!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>No encontrado · OpenCuOTP</title><link rel="stylesheet" href="/static/css/app.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>No encontrado · OpenCuOTP</title><link rel="stylesheet" href="/static/css/app.css?v=20261231b"></head>
 <body class="login-body">
 <main class="notfound">
   <span class="notfound-code">404</span>
