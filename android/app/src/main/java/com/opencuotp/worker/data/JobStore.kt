@@ -14,7 +14,7 @@ data class LocalJob(
     val body: String,
     val slot: Int,
     val expiresAt: Long,
-    val state: String, // accepted | committed | sending | sent | delivered | failed
+    val state: String, // accepted | committed | sending (possibly stale/ambiguous) | sent | delivered | failed
     val sentCode: Int?,
     val deliveryCode: Int?,
     val error: String?,
@@ -132,16 +132,67 @@ class JobStore(context: Context) :
         return writableDatabase.update("jobs", values, "attempt_id = ? AND state = 'committed'", arrayOf(attemptId)) > 0
     }
 
+    /**
+     * Records a successful SENT broadcast with its raw result code. From an
+     * in-flight state it moves the job to `sent`; if a delivery receipt already
+     * arrived, the raw code is still stored while the stronger delivery state
+     * is kept.
+     */
     @Synchronized
     fun markSent(attemptId: String, sentCode: Int): Boolean {
-        val values = ContentValues().apply {
-            put("state", "sent")
-            put("sent_code", sentCode)
-            put("updated_at", System.currentTimeMillis())
+        val sql = """
+            UPDATE jobs SET
+                state = CASE WHEN state IN ('committed','sending') THEN 'sent' ELSE state END,
+                sent_code = ?,
+                updated_at = ?
+            WHERE attempt_id = ? AND (
+                state IN ('committed','sending')
+                OR state = 'delivered'
+                OR (state = 'failed' AND delivery_code IS NOT NULL)
+            )
+        """.trimIndent()
+        val stmt = writableDatabase.compileStatement(sql)
+        try {
+            stmt.bindLong(1, sentCode.toLong())
+            stmt.bindLong(2, System.currentTimeMillis())
+            stmt.bindString(3, attemptId)
+            return stmt.executeUpdateDelete() > 0
+        } finally {
+            stmt.close()
         }
-        return writableDatabase.update(
-            "jobs", values, "attempt_id = ? AND state IN ('committed','sending')", arrayOf(attemptId)
-        ) > 0
+    }
+
+    /**
+     * Records a failed SENT broadcast with its raw result code. A send still in
+     * flight becomes `failed` with `sent_result_<code>`; if a delivery receipt
+     * already arrived, the raw code is recorded without downgrading the delivery
+     * outcome (state stays `delivered`, or `failed` for a delivery failure).
+     */
+    @Synchronized
+    fun markSendFailed(attemptId: String, sentCode: Int): Boolean {
+        val error = "sent_result_$sentCode"
+        val sql = """
+            UPDATE jobs SET
+                state = CASE WHEN state IN ('accepted','committed','sending') THEN 'failed' ELSE state END,
+                error = CASE WHEN state IN ('accepted','committed','sending') THEN ? ELSE error END,
+                sent_code = ?,
+                updated_at = ?
+            WHERE attempt_id = ? AND (
+                state IN ('accepted','committed','sending')
+                OR state = 'delivered'
+                OR (state = 'failed' AND delivery_code IS NOT NULL)
+            )
+        """.trimIndent()
+        val stmt = writableDatabase.compileStatement(sql)
+        try {
+            stmt.bindString(1, error)
+            stmt.bindLong(2, sentCode.toLong())
+            stmt.bindLong(3, System.currentTimeMillis())
+            stmt.bindString(4, attemptId)
+            return stmt.executeUpdateDelete() > 0
+        } finally {
+            stmt.close()
+        }
     }
 
     @Synchronized
@@ -202,17 +253,31 @@ class JobStore(context: Context) :
         return out
     }
 
+    /** Refreshes updated_at of a stale `sending` row without making it terminal. */
+    @Synchronized
+    fun touchSending(attemptId: String, now: Long = System.currentTimeMillis()): Boolean {
+        val values = ContentValues().apply {
+            put("updated_at", now)
+        }
+        return writableDatabase.update(
+            "jobs", values, "attempt_id = ? AND state = 'sending'", arrayOf(attemptId)
+        ) > 0
+    }
+
     /** Terminal states updated since sinceMs, oldest first. Replayed on every reconnect. */
     @Synchronized
     fun listReplayable(sinceMs: Long, limit: Int = 500): List<LocalJob> {
         val out = ArrayList<LocalJob>()
+        // Take the most recent rows in the replay window, then return them
+        // oldest-first so replay preserves causal order.
         readableDatabase.query(
             "jobs", columns,
             "state IN ('sent','delivered','failed') AND updated_at >= ?", arrayOf(sinceMs.toString()), null, null,
-            "updated_at ASC", limit.toString()
+            "updated_at DESC", limit.toString()
         ).use { c ->
             while (c.moveToNext()) out.add(cursorToJob(c))
         }
+        out.reverse()
         return out
     }
 

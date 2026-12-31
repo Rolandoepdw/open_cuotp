@@ -43,8 +43,9 @@ object Wire {
             "failed" -> {
                 // A delivery receipt (success or failure) can arrive before the
                 // SENT broadcast is processed; a delivery code proves the SMS
-                // left the phone, so replay the SENT prefix too.
-                if (job.sentCode != null || job.deliveryCode != null) {
+                // left the phone, so replay the SENT prefix (with the raw
+                // recorded code when available) before the delivery event.
+                if (job.deliveryCode != null) {
                     events += started(job)
                     events += sent(job)
                     events += deliveryFailed(job)
@@ -60,7 +61,12 @@ object Wire {
         JSONObject().put("type", type).put("job_id", job.jobId).put("attempt_id", job.attemptId)
 
     private fun started(job: LocalJob): String = base("job_started", job).toString()
-    private fun sent(job: LocalJob): String = base("job_sent", job).put("result_code", job.sentCode ?: 0).toString()
+    private fun sent(job: LocalJob): String {
+        // Use the recorded raw SENT code; 0 is only a legacy prefix fallback
+        // for rows whose delivery receipt beat the SENT broadcast.
+        val code = job.sentCode ?: 0
+        return base("job_sent", job).put("result_code", code).toString()
+    }
     private fun delivered(job: LocalJob): String = base("job_delivered", job).put("receipt_code", job.deliveryCode ?: 0).toString()
     private fun deliveryFailed(job: LocalJob): String =
         base("job_delivery_failed", job).put("receipt_code", job.deliveryCode ?: -1).toString()
