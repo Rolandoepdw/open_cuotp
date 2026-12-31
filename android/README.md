@@ -2,12 +2,16 @@
 
 Worker nativo Kotlin (`com.opencuotp.worker`), `minSdk 26`, `targetSdk 36`, sin Google
 Play Services. APK debug permiten `ws://`; release exige `wss://`. Versión actual
-`1.0.1` (`versionCode 2`).
+`1.0.2` (`versionCode 3`).
 
 ## Interface
 
 - `ui.MainActivity` — vinculación por QR (`ScanContract`) o URL+código, estado del
   servicio, permisos, batería, iniciar/detener, desvincular, actividad.
+  `applyEdgeToEdgeInsets` (API 35+) aplica al `ScrollView` raíz (`@id/root`) los insets
+  de `systemBars | displayCutout` e `ime`, y fija iconos oscuros en las barras de
+  sistema (`isAppearanceLightStatusBars/NavigationBars = true`); en API < 35 no altera el
+  ajuste del sistema.
 - `service.WorkerService` — foreground service `specialUse`, `directBootAware`, wake lock
   parcial, OkHttp WebSocket con `Authorization: Bearer`, heartbeat 15 s, backoff 1.5→30 s
   con jitter, callback de red, recuperación de jobs `committed`.
