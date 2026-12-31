@@ -117,9 +117,9 @@
     <section class="panel">
       <div class="section-head"><div><h2>Cómo se calcula el gasto</h2></div></div>
       <div class="cost-formula">
-        <div class="cost-step"><span class="cost-step-label">Precio por SMS</span><strong>{{formatFloat .S.SMSPriceSaldo}} <small>saldo</small></strong></div>
+        <div class="cost-step"><span class="cost-step-label">Precio por SMS</span><strong>{{.TF.MoneyInput .S.SMSPriceSaldo}} <small>saldo</small></strong></div>
         <span class="cost-times" aria-hidden="true">×</span>
-        <div class="cost-step"><span class="cost-step-label">Valor del saldo</span><strong>{{.TF.CUP .S.SaldoPriceCUP}}</strong></div>
+        <div class="cost-step"><span class="cost-step-label">Valor del saldo</span><strong>{{.TF.MoneyInput .S.SaldoPriceCUP}} <small>CUP</small></strong></div>
         <span class="cost-times" aria-hidden="true">=</span>
         <div class="cost-step cost-step-total"><span class="cost-step-label">Costo por SMS</span><strong>{{.TF.CUP .CostPerSMS}}</strong></div>
       </div>
