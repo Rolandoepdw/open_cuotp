@@ -140,7 +140,7 @@ Formato de error: `{"error":"code","message":"texto", ...extras}`.
 ## Worker Android
 
 APK release firmado: `android/app/build/outputs/apk/release/app-release.apk`.
-Paquete: `com.opencuotp.worker` · `versionName 1.0.1` · `minSdk 26` · `targetSdk 36`.
+Paquete: `com.opencuotp.worker` · `versionName 1.0.2` · `minSdk 26` · `targetSdk 36`.
 
 Funcionamiento:
 
@@ -164,6 +164,10 @@ Funcionamiento:
   checklist de permisos, solicitud de batería sin restricciones y accesos directos a
   ajustes de la app (autostart Xiaomi), botón iniciar/detener servicio, desvincular y
   registro de actividad.
+- **Safe area Android 15+:** en API 35+ (donde Android fuerza edge-to-edge) la
+  actividad aplica padding al `ScrollView` raíz con los insets de barras de sistema,
+  display cutout e IME, y usa iconos oscuros sobre el fondo claro; en Android ≤ 14 se
+  mantiene el ajuste previo del sistema. Ver `MainActivity.applyEdgeToEdgeInsets`.
 
 ### Instalar y emparejar
 

@@ -51,6 +51,10 @@
 - [x] v1.0.1: arranque directo (`directBootAware` en servicio y receivers,
       `LOCKED_BOOT_COMPLETED`); `Prefs` y `JobStore` en almacenamiento protegido por
       dispositivo con migración automática del pairing al primer desbloqueo.
+- [x] v1.0.2: safe area en Android 15+ (`applyEdgeToEdgeInsets` en `MainActivity`):
+      padding del `ScrollView` raíz por `systemBars | displayCutout | ime` e iconos
+      oscuros de barras; en API < 35 no cambia el ajuste del sistema. Verificado en
+      Redmi 15 (API 36) con capturas antes/después en `docs/egm/evidence/`.
 - [x] WebSocket OkHttp con Bearer, heartbeat, backoff con jitter, callback de red,
       recuperación de `committed` y re-sincronización de terminales.
 - [x] Envío dual SIM con `SmsManager` por suscripción, `SENT`/`DELIVERED` por
@@ -58,8 +62,10 @@
 - [x] UI: vinculación manual/QR, estado, permisos, batería/autostart, iniciar/detener,
       desvincular, actividad.
 - [x] `assembleDebug` y `assembleRelease` en verde; APK release 1.0.1 (versionCode 2)
-      instalado en Redmi 15 (Android 16 / API 36) y Redmi 8 (Android 10 / API 29).
-      `aapt2` confirma `directBootAware=true` y `LOCKED_BOOT_COMPLETED`.
+      instalado en Redmi 15 (Android 16 / API 36) y Redmi 8 (Android 10 / API 29);
+      Redmi 15 actualizado después a 1.0.2 (versionCode 3), Redmi 8 permanece en
+      1.0.1 (Android 10 no necesita el cambio de UI). `aapt2` confirma
+      `directBootAware=true`, `LOCKED_BOOT_COMPLETED` y versión 1.0.2/3.
 - [x] Emparejado real contra Railway desde datos móviles cubanos sin VPN; aparece
       «En línea», batería y 2 SIM Cubacel con señal 4/4.
 - [x] Recuperación tras `am force-stop`: `/healthz` pasó de 0 a 1 dispositivo en línea
@@ -114,8 +120,22 @@
       `mDreamingLockscreen=true` (sin desbloquear) → `ActivityManager: Start proc ...
       com.opencuotp.worker ... for broadcast BootReceiver` a los ~50 s, servicio
       `isForeground=true`, `/healthz` `online_devices: 2`; `MIUIOP(10008)` quedó en
-      `allow`. No se reinició el Redmi 15 (da hotspot a la PC); su «Background
-      autostart» quedó activado.
+      `allow`.
+- [x] **Autostart verificado en Redmi 15 (HyperOS/Android 16)**: el usuario activó el
+      servicio y reinició el teléfono; el worker arrancó solo por `BootReceiver`
+      (`Start proc 5099:com.opencuotp.worker ... for broadcast BootReceiver`) con
+      `isForeground=true`, `MIUIOP(10008): allow`, `uptime=374 s` y
+      `/healthz online_devices: 2` a las 16:06:36 UTC, aún con
+      `mDreamingLockscreen=true` (sin primer desbloqueo). El reinicio fue hecho por el
+      usuario; el agente no reinició el Redmi 15. Después se instaló 1.0.2, se abrió
+      la app y ambos equipos siguieron en línea.
+- [x] **Safe area Android 15+ corregida y verificada en Redmi 15**: antes la tarjeta
+      de estado y el título se solapaban con la barra de estado y los botones
+      inferiores con la barra de navegación; en 1.0.2 el título queda bajo la barra de
+      estado y el contenido termina sobre la barra de navegación (capturas
+      `docs/egm/evidence/redmi15-safe-area-before.png` y `...-after.png`). El IME no
+      se pudo probar en dispositivo real porque HyperOS no permite inyección de taps
+      por ADB en esta configuración; el listener incluye `ime()`.
 - [x] **E2E con v1.0.1 y bug de entrega descubierto/corregido**: con Redmi 15 pausado,
       `Idempotency-Key: v101-pool-2` → `otp_23ae9856e32dff51d8589a4c`, HTTP 200 en
       7.05 s, SMS desde SIM 1 del Redmi 8 hacia `+5355550000`, código recibido y
@@ -145,6 +165,9 @@
 - [x] Revisión Goldfish adversarial (backend y Android) con subagentes de contexto
       fresco: 0 bloqueantes P0; 4 P1 + 3 P2 backend y 1 P1 + 9 P2 Android resueltos y
       documentados en `docs/egm/review-goldfish.md`.
+- [x] Brief de auditoría autocontenido para sesión nueva sin contexto en
+      `docs/egm/audit-brief.md` (estado real, restricciones de dispositivos, focos
+      priorizados, prohibiciones y entregable esperado).
 
 ## Riesgos y supuestos abiertos
 
@@ -156,10 +179,11 @@
   (foreground) y `/healthz` volvió a `online_devices: 2` en ~50 s. Requiere activar
   Autostart en Seguridad (el `cmd appops set ... 10008 allow` aislado se revirtió en
   el siguiente arranque de MIUI 12.5; el toggle de Seguridad persistió).
-- `[⚠️]` Redmi 15 (HyperOS/Android 16): v1.0.1 y «Background autostart» activados; no
-  se reinició para no cortar el hotspot de la PC, por lo que el arranque directo en
-  HyperOS queda sin prueba de reinicio. `MY_PACKAGE_REPLACED` tras actualizar no
-  arrancó el servicio solo; hubo que abrir la app.
+- `[VERIFIED]` Redmi 15 (HyperOS/Android 16): v1.0.2 y «Background autostart»
+  activados; el usuario reinició el equipo y el worker arrancó solo antes del primer
+  desbloqueo (ver arriba). La actualización del APK por ADB (`MY_PACKAGE_REPLACED`)
+  sigue necesitando abrir la app manualmente tras `adb install -r`; no se observó
+  auto-arranque por esa vía.
 - `[⚠️]` Redmi 8 es un equipo viejo que se reinicia solo de vez en cuando y tiene PIN
   de teléfono y PIN de SIM. Tras un reinicio espontáneo el worker puede reconectar por
   WiFi/arranque directo, pero la SIM queda PIN-locked y no podrá enviar SMS hasta
@@ -191,12 +215,16 @@
 | `railway config plan` | configuración al día |
 | Redmi 15 worker | Conectado por `wss://opencuotp-production.up.railway.app/ws/worker` |
 | Redmi 8 worker | v1.0.1 instalado, emparejado y conectado; «Último SMS: entregado» |
-| Worker v1.0.1 | Ambos equipos en `versionName=1.0.1`; pairing migrado sin re-emparejar |
+| Redmi 15 worker | v1.0.2 instalada el 31 dic; conectado por `wss://`; safe area verificada |
+| Autostart Redmi 15 | Reinicio real por el usuario; `BootReceiver` inició el worker con pantalla bloqueada; `/healthz` 2 en línea |
+| Worker multi-versión | Redmi 15 v1.0.2 / versionCode 3; Redmi 8 v1.0.1 / versionCode 2; pairing migrado sin re-emparejar |
+| Safe area Android 16 | Capturas `docs/egm/evidence/redmi15-safe-area-{before,after}.png`; IME incluido en el listener |
+| Brief de auditoría | `docs/egm/audit-brief.md` |
 | Arranque directo | Redmi 8 reiniciado 09:20:33; worker online 09:21:23 con pantalla bloqueada y servicio foreground |
 | Reconciliación entrega | `otp_23ae9856e32dff51d8589a4c` pasó de `sent` a `delivered` tras redeploy/replay; 3/3 entregados (100 %) |
 | Persistencia tras redeploy | Workers reconectaron solos, emparejamiento conservado en volumen |
 | Revisión Goldfish | `docs/egm/review-goldfish.md`: hallazgos P1/P2 corregidos con tests |
-| Reinstalación APK release | 1.0.1 `Success` en Redmi 15 y Redmi 8; servicio requiere abrir app o arranque directo |
+| Reinstalación APK release | 1.0.1 `Success` en Redmi 15 y Redmi 8; 1.0.2 `Success` en Redmi 15; servicio requiere abrir app o arranque directo |
 | SMS real E2E | Recibido en Redmi 8; `verified` + `delivered`; 11.11 CUP / 2.00 saldo |
 | Failover titular→pool | Redmi 15 pausado, envío por SIM 1 del Redmi 8, `verified` + `delivered`, 11.11 CUP / 2.00 saldo |
 | E2E v1.0.1 (pool) | `v101-pool-2` entregado y verificado; 11.11 CUP / 2.00 saldo; métricas finales 3/3 entregados, 5 solicitudes / 3 verificadas, 33.33 CUP / 6.00 saldo (2 fallos 503 de prueba) |
