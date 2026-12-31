@@ -1,4 +1,4 @@
-﻿package com.opencuotp.worker.ui
+package com.opencuotp.worker.ui
 
 import android.Manifest
 import android.content.Intent
@@ -119,7 +119,7 @@ class MainActivity : AppCompatActivity() {
         bindViews()
         setupListeners()
         etServerUrl.setText(prefs.serverUrl)
-        tvVersion.text = "OpenCuOTP Worker ${versionName()} Â· ${if (isDebuggable()) "debug" else "release"}"
+        tvVersion.text = "OpenCuOTP Worker ${versionName()} · ${if (isDebuggable()) "debug" else "release"}"
         refreshUi()
     }
 
@@ -205,7 +205,7 @@ class MainActivity : AppCompatActivity() {
         try {
             scanLauncher.launch(options)
         } catch (e: Exception) {
-            showMessage("No se pudo abrir la cÃ¡mara: ${e.message}", true)
+            showMessage("No se pudo abrir la cámara: ${e.message}", true)
         }
     }
 
@@ -215,7 +215,7 @@ class MainActivity : AppCompatActivity() {
             val url = UrlTools.normalizeBaseUrl(obj.optString("url"))
             val code = formatPairingCode(obj.optString("code"))
             if (url.isEmpty() || code.isEmpty()) {
-                showMessage("El QR no trae una URL y un cÃ³digo vÃ¡lidos.", true)
+                showMessage("El QR no trae una URL y un código válidos.", true)
                 return
             }
             etServerUrl.setText(url)
@@ -229,7 +229,7 @@ class MainActivity : AppCompatActivity() {
                 etCode.setText(formatPairingCode(contents.substringAfter("code=")))
                 startPairing()
             } else {
-                showMessage("QR no reconocido. Usa el cÃ³digo manual del panel.", true)
+                showMessage("QR no reconocido. Usa el código manual del panel.", true)
             }
         }
     }
@@ -239,16 +239,16 @@ class MainActivity : AppCompatActivity() {
         hideMessage()
         val base = UrlTools.normalizeBaseUrl(etServerUrl.text?.toString().orEmpty())
         if (base.isEmpty()) {
-            showMessage("URL invÃ¡lida. Ejemplo: https://tu-servicio.up.railway.app", true)
+            showMessage("URL inválida. Ejemplo: https://tu-servicio.up.railway.app", true)
             return
         }
         if (!isDebuggable() && base.startsWith("http://")) {
-            showMessage("El APK de producciÃ³n exige https:// (o wss://).", true)
+            showMessage("El APK de producción exige https:// (o wss://).", true)
             return
         }
         val code = formatPairingCode(etCode.text?.toString().orEmpty())
         if (code.replace("-", "").length != 8) {
-            showMessage("El cÃ³digo tiene 8 caracteres, formato XXXX-XXXX.", true)
+            showMessage("El código tiene 8 caracteres, formato XXXX-XXXX.", true)
             return
         }
         etCode.setText(code)
@@ -261,13 +261,13 @@ class MainActivity : AppCompatActivity() {
                     prefs.savePairing(base, data.wsUrl, data.token, data.deviceId, data.deviceName, data.heartbeatMs)
                     etCode.setText("")
                     WorkerLog.add("Emparejado con ${data.deviceName}")
-                    WorkerLog.updateStatus("Conectandoâ€¦")
-                    showMessage("Vinculado. El servicio se estÃ¡ iniciandoâ€¦", false)
+                    WorkerLog.updateStatus("Conectando…")
+                    showMessage("Vinculado. El servicio se está iniciando…", false)
                     WorkerService.ensureRunning(this@MainActivity)
                     refreshUi()
                 },
                 onFailure = { error ->
-                    showMessage(error.message ?: "No se pudo vincular el telÃ©fono.", true)
+                    showMessage(error.message ?: "No se pudo vincular el teléfono.", true)
                     refreshUi()
                 }
             )
@@ -306,10 +306,10 @@ class MainActivity : AppCompatActivity() {
                     return Result.failure(IOException(message))
                 }
                 val token = json.optString("device_token")
-                if (token.isEmpty()) return Result.failure(IOException("El servidor no devolviÃ³ un token."))
+                if (token.isEmpty()) return Result.failure(IOException("El servidor no devolvió un token."))
                 var wsUrl = json.optString("ws_url")
                 if (wsUrl.isEmpty()) wsUrl = UrlTools.wsUrlFromBase(base)
-                val name = json.optString("device_name").ifEmpty { "TelÃ©fono" }
+                val name = json.optString("device_name").ifEmpty { "Teléfono" }
                 val seconds = json.optInt("heartbeat_interval_seconds", 15).coerceIn(5, 120)
                 Result.success(
                     PairData(
@@ -330,11 +330,11 @@ class MainActivity : AppCompatActivity() {
         if (!prefs.paired) return
         val base = UrlTools.normalizeBaseUrl(etServerUrl.text?.toString().orEmpty())
         if (base.isEmpty()) {
-            showMessage("URL invÃ¡lida.", true)
+            showMessage("URL inválida.", true)
             return
         }
         if (!isDebuggable() && base.startsWith("http://")) {
-            showMessage("El APK de producciÃ³n exige https:// (o wss://).", true)
+            showMessage("El APK de producción exige https:// (o wss://).", true)
             return
         }
         prefs.serverUrl = base
@@ -342,20 +342,20 @@ class MainActivity : AppCompatActivity() {
         prefs.workerEnabled = true
         stopService(Intent(this, WorkerService::class.java))
         WorkerLog.add("URL actualizada: $base")
-        WorkerLog.updateStatus("Conectandoâ€¦")
-        showMessage("URL guardada. Reconectandoâ€¦", false)
+        WorkerLog.updateStatus("Conectando…")
+        showMessage("URL guardada. Reconectando…", false)
         WorkerService.ensureRunning(this)
         refreshUi()
     }
 
     private fun confirmUnpair() {
         AlertDialog.Builder(this)
-            .setTitle("Â¿Desvincular este telÃ©fono?")
-            .setMessage("Se borrarÃ¡ el token local y se detendrÃ¡ el servicio. El telÃ©fono seguirÃ¡ apareciendo en el panel; revÃ³calo allÃ­ si ya no lo usarÃ¡s.")
+            .setTitle("¿Desvincular este teléfono?")
+            .setMessage("Se borrará el token local y se detendrá el servicio. El teléfono seguirá apareciendo en el panel; revócalo allí si ya no lo usarás.")
             .setPositiveButton("Desvincular") { _, _ ->
                 stopService(Intent(this, WorkerService::class.java))
                 prefs.clearPairing()
-                WorkerLog.add("TelÃ©fono desvinculado")
+                WorkerLog.add("Teléfono desvinculado")
                 WorkerLog.updateStatus("Sin configurar")
                 etCode.setText("")
                 etServerUrl.setText(prefs.serverUrl)
@@ -377,7 +377,7 @@ class MainActivity : AppCompatActivity() {
             wanted += Manifest.permission.POST_NOTIFICATIONS
         }
         if (wanted.isEmpty()) {
-            showMessage("Permisos concedidos. Revisa tambiÃ©n baterÃ­a y autostart.", false)
+            showMessage("Permisos concedidos. Revisa también batería y autostart.", false)
             refreshUi()
             return
         }
@@ -412,7 +412,7 @@ class MainActivity : AppCompatActivity() {
             stopService(Intent(this, WorkerService::class.java))
             WorkerLog.add("Servicio detenido manualmente")
             WorkerLog.updateStatus("Detenido manualmente")
-            showMessage("Servicio detenido. No se enviarÃ¡n SMS hasta que lo inicies otra vez.", false)
+            showMessage("Servicio detenido. No se enviarán SMS hasta que lo inicies otra vez.", false)
         } else {
             prefs.workerEnabled = true
             WorkerLog.add("Servicio iniciado manualmente")
@@ -436,25 +436,28 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (paired) {
-            tvPairedInfo.text = "${prefs.deviceName} Â· ID ${prefs.deviceId}\n${prefs.wsUrl}"
+            tvPairedInfo.text = "${prefs.deviceName} · ID ${prefs.deviceId}\n${prefs.wsUrl}"
         }
 
         val status = WorkerLog.status
+        val tokenRejected = paired && status == "Token rechazado"
         val connected = paired && prefs.workerEnabled && status == "Conectado"
         tvConnState.text = when {
             !paired -> "Sin configurar"
+            tokenRejected -> "Token rechazado"
             !prefs.workerEnabled -> "Servicio detenido"
             else -> status.ifEmpty { "Inactivo" }
         }
-        tvConnDetail.text = if (paired) {
-            "${prefs.deviceName} Â· ${prefs.wsUrl}"
-        } else {
-            "Empareja este telÃ©fono para empezar."
+        tvConnDetail.text = when {
+            !paired -> "Empareja este teléfono para empezar."
+            tokenRejected -> "Vuelve a emparejar o genera un código nuevo en el panel."
+            else -> "${prefs.deviceName} · ${prefs.wsUrl}"
         }
         tvStatusDot.setTextColor(
             ContextCompat.getColor(
                 this,
                 when {
+                    tokenRejected -> R.color.bad
                     connected -> R.color.teal_bright
                     paired && (status.contains("Conect") || status.contains("Reconect") || status.contains("Iniciando")) -> R.color.gold
                     paired -> R.color.orange
@@ -462,32 +465,33 @@ class MainActivity : AppCompatActivity() {
                 }
             )
         )
-        tvLastSend.text = WorkerLog.lastSend.ifEmpty { "AÃºn no has enviado SMS." }
+        tvLastSend.text = WorkerLog.lastSend.ifEmpty { "Aún no has enviado SMS." }
 
         val smsOk = granted(Manifest.permission.SEND_SMS)
         val phoneOk = granted(Manifest.permission.READ_PHONE_STATE)
         val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || granted(Manifest.permission.POST_NOTIFICATIONS)
         val batteryOk = isIgnoringBattery()
-        setPermRow(tvPermSms, "SMS para enviar cÃ³digos", smsOk)
-        setPermRow(tvPermPhone, "TelÃ©fono (SIM y seÃ±al)", phoneOk)
+        setPermRow(tvPermSms, "SMS para enviar códigos", smsOk)
+        setPermRow(tvPermPhone, "Teléfono (SIM y señal)", phoneOk)
         setPermRow(tvPermNotif, "Notificaciones del servicio", notifOk)
-        setPermRow(tvPermBattery, "BaterÃ­a sin restricciones", batteryOk)
-        btnBattery.text = if (batteryOk) "Ajustes de la app" else "BaterÃ­a sin lÃ­mites"
+        setPermRow(tvPermBattery, "Batería sin restricciones", batteryOk)
+        btnBattery.text = if (batteryOk) "Ajustes de la app" else "Batería sin límites"
 
         btnServiceToggle.isEnabled = paired && !busy
         btnServiceToggle.text = if (prefs.workerEnabled) "Detener servicio" else "Iniciar servicio"
         tvServiceState.text = when {
-            !paired -> "Empareja el telÃ©fono para activar el servicio."
-            !prefs.workerEnabled -> "Servicio detenido manualmente. No se enviarÃ¡n SMS."
-            else -> "Activo: mantiene la conexiÃ³n y envÃ­a SMS aunque cierres la app."
+            !paired -> "Empareja el teléfono para activar el servicio."
+            tokenRejected -> "El servidor rechazó el token. Desvincula y empareja de nuevo, o genera otro código en el panel."
+            !prefs.workerEnabled -> "Servicio detenido manualmente. No se enviarán SMS."
+            else -> "Activo: mantiene la conexión y envía SMS aunque cierres la app."
         }
 
         val logs = WorkerLog.snapshot().takeLast(9)
-        tvLogs.text = if (logs.isEmpty()) "Sin actividad todavÃ­a." else logs.joinToString("\n")
+        tvLogs.text = if (logs.isEmpty()) "Sin actividad todavía." else logs.joinToString("\n")
     }
 
     private fun setPermRow(view: TextView, label: String, ok: Boolean) {
-        view.text = if (ok) "âœ“  $label: concedido" else "â€¢  $label: pendiente"
+        view.text = if (ok) "✓  $label: concedido" else "•  $label: pendiente"
         view.setTextColor(ContextCompat.getColor(this, if (ok) R.color.teal else R.color.bad))
     }
 

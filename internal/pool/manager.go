@@ -377,6 +377,11 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 			m.failDispatch(ctx, req.JobID, "internal_error")
 			return Outcome{Status: OutcomeFailed, FailureCode: "internal_error"}
 		}
+		if !settings.SendingEnabled {
+			// Emergency kill switch flipped after the OTP was accepted.
+			m.failDispatch(ctx, req.JobID, "sending_disabled")
+			return Outcome{Status: OutcomeFailed, FailureCode: "sending_disabled"}
+		}
 
 		m.mu.Lock()
 		cand, err := m.pickCandidate(ctx, req.AppID, settings, excluded)
@@ -516,11 +521,41 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 			lastFail = failCode
 			continue
 		}
-		// Ambiguous result (e.g. socket dropped after commit). Leave the job
-		// queued; the worker will replay its result on reconnect or the
-		// expiry cleanup will fail it.
+		// Ambiguous result (e.g. timer or disconnect won the select while a
+		// terminal event was already buffered). Drain the buffer so a result
+		// that did arrive is not lost; otherwise leave the job queued for the
+		// worker's replay or the expiry cleanup.
+		lateSent, lateFail := m.drainBufferedEvents(devID, wch)
 		m.release(simID, devID)
+		if lateSent {
+			return Outcome{Status: OutcomeSent}
+		}
+		if lateFail != "" {
+			return Outcome{Status: OutcomeFailed, FailureCode: lateFail}
+		}
 		return Outcome{Status: OutcomePending}
+	}
+}
+
+// drainBufferedEvents processes terminal worker events that were already in
+// the waiter channel when the result select exited as ambiguous.
+func (m *Manager) drainBufferedEvents(deviceID int64, ch chan workerMsg) (lateSent bool, lateFail string) {
+	for {
+		select {
+		case msg := <-ch:
+			if msg.Type == TypeDisconnected {
+				continue
+			}
+			if msg.Type == TypeJobSent {
+				lateSent = true
+			}
+			if msg.Type == TypeJobFailed {
+				lateFail = cleanReason(msg.Reason, "send_failed")
+			}
+			m.handleUnrouted(deviceID, msg)
+		default:
+			return lateSent, lateFail
+		}
 	}
 }
 

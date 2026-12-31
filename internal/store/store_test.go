@@ -239,9 +239,14 @@ func TestDevicePairingTelemetryAndSims(t *testing.T) {
 	}
 	*now = now.Add(-16 * time.Minute)
 	token, tokenHash := otp.GenerateDeviceToken()
-	paired, err := s.CompletePairing(ctx, dev.ID, tokenHash, "Redmi 15", "15", "1.0.0")
-	if err != nil || paired.Status != "active" || !paired.HasToken || paired.PairingExpiresAt != nil {
+	paired, err := s.CompletePairing(ctx, formatted, tokenHash, "Redmi 15", "15", "1.0.0")
+	if err != nil || paired.Status != "active" || !paired.HasToken || paired.PairingExpiresAt != nil || paired.ID != dev.ID {
 		t.Fatalf("complete pairing: %+v err=%v", paired, err)
+	}
+	// The pairing code is single-use even under a replay with a fresh token.
+	_, tokenHash2 := otp.GenerateDeviceToken()
+	if _, err := s.CompletePairing(ctx, formatted, tokenHash2, "Redmi 15", "15", "1.0.0"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reused pairing code err=%v, want ErrNotFound", err)
 	}
 	byToken, err := s.DeviceByTokenHash(ctx, otp.HashToken(token))
 	if err != nil || byToken.ID != dev.ID {

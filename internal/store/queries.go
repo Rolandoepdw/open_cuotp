@@ -292,6 +292,36 @@ type DeviceCounts struct {
 	Sims    int
 }
 
+// UsageSummary is the quota/budget consumption of an app or of the whole
+// service: SMS sent in the day plus jobs currently queued (reserved slots).
+type UsageSummary struct {
+	Sent    int
+	CostCUP float64
+	Queued  int
+}
+
+// UsageInRange counts sent jobs in [startMs, endMs) and all jobs still queued
+// (in flight) regardless of creation time. Used under the service send lock to
+// reserve quota and budget before dispatch.
+func (s *Store) UsageInRange(ctx context.Context, appID int64, startMs, endMs int64) (UsageSummary, error) {
+	q := `SELECT
+		COALESCE(SUM(CASE WHEN sent_at IS NOT NULL AND sent_at >= ? AND sent_at < ? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN sent_at IS NOT NULL AND sent_at >= ? AND sent_at < ? THEN cost_cup ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0)
+		FROM sms_jobs WHERE 1 = 1`
+	args := []any{startMs, endMs, startMs, endMs}
+	if appID > 0 {
+		q += ` AND app_id = ?`
+		args = append(args, appID)
+	}
+	var u UsageSummary
+	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&u.Sent, &u.CostCUP, &u.Queued); err != nil {
+		return u, err
+	}
+	u.CostCUP = RoundMoney(u.CostCUP)
+	return u, nil
+}
+
 // DeviceCounts returns basic counts for overview/empty states.
 func (s *Store) DeviceCounts(ctx context.Context) (DeviceCounts, error) {
 	var c DeviceCounts

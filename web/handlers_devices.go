@@ -183,19 +183,19 @@ func (s *Server) handleDeviceLivePartial(w http.ResponseWriter, r *http.Request)
 		http.NotFound(w, r)
 		return
 	}
-	ctx := r.Context()
-	dev, err := s.st.GetDevice(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
-		return
-	}
+	lives, _, _, _, err := s.deviceLives(r)
 	if err != nil {
+		slog.Error("device live partial failed", "err", err)
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-	sims, _ := s.st.ListSimsByDevice(ctx, dev.ID)
-	dl := DeviceLive{Device: dev, Online: s.pool.Hub().Online(dev.ID), Sims: buildSimViews(store.Settings{}, sims, nil, nil)}
-	s.render(w, r, http.StatusOK, "device_live", map[string]any{"DeviceLive": dl, "TF": s.tf(r)})
+	for i := range lives {
+		if lives[i].Device.ID == id {
+			s.render(w, r, http.StatusOK, "device_live", map[string]any{"DeviceLive": lives[i], "TF": s.tf(r)})
+			return
+		}
+	}
+	http.NotFound(w, r)
 }
 
 func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {

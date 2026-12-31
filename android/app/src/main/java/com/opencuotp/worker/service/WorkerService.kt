@@ -50,6 +50,9 @@ class WorkerService : Service() {
         private const val CHANNEL_ID = "opencuotp_worker"
         private const val NOTIF_ID = 4101
         private const val TAG = "OpenCuOTP"
+        private const val REPLAY_WINDOW_MS = 24L * 60 * 60 * 1000
+        private const val STALE_SENDING_MS = 120_000L
+        private const val REPLAY_LIMIT = 500
 
         @Volatile
         private var instance: WorkerService? = null
@@ -83,6 +86,10 @@ class WorkerService : Service() {
     @Volatile
     private var connecting = false
 
+    /** server_time - phone clock, so expiry checks do not trust the phone clock. */
+    @Volatile
+    private var serverOffsetMs = 0L
+
     private var reconnectJob: Job? = null
     private var heartbeatJob: Job? = null
     private var replayJob: Job? = null
@@ -109,10 +116,11 @@ class WorkerService : Service() {
         WorkerLog.updateStatus("Iniciando")
         WorkerLog.add("Servicio iniciado")
 
-        // Recover jobs that received a commit before the process died but had
-        // not reached SmsManager yet. Safe: the server never reassigns past commit.
+        // Resolve leftovers from a previous process: interrupted sends become
+        // failed, committed jobs are safely resumed, and old rows are pruned.
         scope.launch {
             try {
+                sweepStaleSending()
                 jobStore.prune()
                 recoverCommittedJobs()
             } catch (e: Exception) {
@@ -128,7 +136,7 @@ class WorkerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForegroundCompat("Conectando con el servidorâ€¦")
+        startForegroundCompat("Conectando con el servidor…")
         if (networkCallback == null) registerNetworkCallback()
         ensureConnection()
         return START_STICKY
@@ -138,7 +146,9 @@ class WorkerService : Service() {
 
     override fun onDestroy() {
         WorkerLog.add("Servicio detenido")
-        WorkerLog.updateStatus("Servicio detenido")
+        if (WorkerLog.status != "Token rechazado") {
+            WorkerLog.updateStatus("Servicio detenido")
+        }
         if (instance === this) instance = null
         heartbeatJob?.cancel()
         reconnectJob?.cancel()
@@ -156,7 +166,10 @@ class WorkerService : Service() {
         } catch (_: Exception) {
         }
         scope.cancel()
-        jobStore.close()
+        try {
+            jobStore.close()
+        } catch (_: Exception) {
+        }
         super.onDestroy()
     }
 
@@ -234,7 +247,7 @@ class WorkerService : Service() {
             val cm = getSystemService(ConnectivityManager::class.java) ?: return
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (!connected && prefs.paired) {
+                    if (!connected && prefs.paired && prefs.workerEnabled) {
                         backoffMs = 1500L
                         reconnectJob?.cancel()
                         ensureConnection()
@@ -258,8 +271,10 @@ class WorkerService : Service() {
 
     // --- Connection loop ------------------------------------------------------
 
+    private fun serverNowMs(): Long = System.currentTimeMillis() + serverOffsetMs
+
     private fun ensureConnection() {
-        if (!prefs.paired) return
+        if (!prefs.paired || !prefs.workerEnabled) return
         synchronized(this) {
             if (connected || connecting) return
             connecting = true
@@ -270,8 +285,8 @@ class WorkerService : Service() {
             connecting = false
             return
         }
-        WorkerLog.updateStatus("Conectandoâ€¦")
-        updateNotification("Conectando con el servidorâ€¦")
+        WorkerLog.updateStatus("Conectando…")
+        updateNotification("Conectando con el servidor…")
         try {
             val request = Request.Builder()
                 .url(url)
@@ -280,12 +295,13 @@ class WorkerService : Service() {
             socket = httpClient.newWebSocket(request, SocketListener())
         } catch (e: Exception) {
             connecting = false
-            WorkerLog.add("URL de WebSocket invÃ¡lida: ${e.message}")
+            WorkerLog.add("URL de WebSocket inválida: ${e.message}")
             scheduleReconnect("bad_url")
         }
     }
 
     private fun scheduleReconnect(reason: String) {
+        if (!prefs.workerEnabled) return
         synchronized(this) {
             connected = false
             connecting = false
@@ -294,8 +310,8 @@ class WorkerService : Service() {
         val waitMs = backoffMs + Random.nextLong(0, 500)
         backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
         WorkerLog.updateStatus("Reconectando en ${waitMs / 1000.0} s")
-        if (reason.isNotEmpty()) WorkerLog.add("ConexiÃ³n perdida ($reason); reintento en ${waitMs / 1000.0} s")
-        updateNotification("Reconectandoâ€¦")
+        if (reason.isNotEmpty()) WorkerLog.add("Conexión perdida ($reason); reintento en ${waitMs / 1000.0} s")
+        updateNotification("Reconectando…")
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(waitMs)
@@ -310,6 +326,10 @@ class WorkerService : Service() {
                 delay(prefs.heartbeatMs)
                 if (!connected) break
                 sendText(Wire.heartbeat(this@WorkerService))
+                try {
+                    sweepStaleSending()
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -334,13 +354,32 @@ class WorkerService : Service() {
         updateNotification("Conectado y escuchando")
         sendText(Wire.hello(this, appVersionName()))
         startHeartbeat()
-        replayPending()
+        replayRecent()
     }
 
     private fun handleSocketClosed(reason: String) {
         if (socket == null) return
         socket = null
         scheduleReconnect(reason)
+    }
+
+    /** 401/403 means the device token is no longer valid; stop retrying forever. */
+    private fun handleAuthRejected(code: Int) {
+        WorkerLog.add("Servidor rechazó el token ($code); vuelve a emparejar")
+        WorkerLog.updateStatus("Token rechazado")
+        prefs.workerEnabled = false
+        synchronized(this) {
+            connected = false
+            connecting = false
+        }
+        heartbeatJob?.cancel()
+        reconnectJob?.cancel()
+        try {
+            socket?.close(1000, "auth rejected")
+        } catch (_: Exception) {
+        }
+        socket = null
+        stopSelf()
     }
 
     private fun handleIncoming(text: String) {
@@ -350,16 +389,27 @@ class WorkerService : Service() {
             return
         }
         when (obj.optString("type")) {
-            "welcome" -> WorkerLog.add("Servidor listo (${obj.optString("device_id")})")
+            "welcome" -> {
+                applyServerTime(obj)
+                WorkerLog.add("Servidor listo (${obj.optString("device_id")})")
+            }
             "config" -> {
+                applyServerTime(obj)
                 val seconds = obj.optInt("heartbeat_interval_seconds", 15).coerceIn(5, 120)
                 prefs.heartbeatMs = seconds * 1000L
                 if (connected) startHeartbeat()
             }
             "job_offer" -> handleOffer(obj)
             "job_commit" -> handleCommit(obj)
-            "heartbeat_ack" -> Unit
+            "heartbeat_ack" -> applyServerTime(obj)
             else -> Unit
+        }
+    }
+
+    private fun applyServerTime(obj: JSONObject) {
+        val serverTime = obj.optLong("server_time", 0L)
+        if (serverTime > 0) {
+            serverOffsetMs = serverTime - System.currentTimeMillis()
         }
     }
 
@@ -371,15 +421,14 @@ class WorkerService : Service() {
         val slot = obj.optInt("slot", -1)
         val expiresAt = obj.optLong("expires_at", 0L)
         if (jobId.isEmpty() || attemptId.isEmpty() || phone.isEmpty() || body.isEmpty() || slot !in 0..1) return
-        val now = System.currentTimeMillis()
-        if (expiresAt > 0 && now >= expiresAt - 200) {
+        if (expiresAt > 0 && serverNowMs() >= expiresAt - 200) {
             sendText(Wire.jobReject(jobId, attemptId, "expired"))
             return
         }
         val existing = jobStore.get(attemptId)
         if (existing == null) {
             jobStore.insertAccepted(jobId, attemptId, phone, body, slot, expiresAt)
-            WorkerLog.add("Orden recibida Â· SIM ${slot + 1} Â· ${maskPhone(phone)}")
+            WorkerLog.add("Orden recibida · SIM ${slot + 1} · ${maskPhone(phone)}")
         }
         sendText(Wire.jobAccept(jobId, attemptId))
     }
@@ -388,7 +437,7 @@ class WorkerService : Service() {
         val attemptId = obj.optString("attempt_id")
         if (attemptId.isEmpty()) return
         val job = jobStore.get(attemptId) ?: return
-        if (job.expiresAt > 0 && System.currentTimeMillis() >= job.expiresAt) {
+        if (job.expiresAt > 0 && serverNowMs() >= job.expiresAt) {
             if (jobStore.markFailed(attemptId, "expired")) {
                 WorkerLog.add("Orden vencida antes de enviar")
                 pushJobState(attemptId)
@@ -405,7 +454,7 @@ class WorkerService : Service() {
         sendText(Wire.jobStarted(job.jobId, job.attemptId))
         when (val result = SmsSender.send(this, job.attemptId, job.jobId, job.slot, job.phone, job.body)) {
             is SmsSender.StartResult.Started -> {
-                WorkerLog.add("SMS en curso Â· SIM ${job.slot + 1} Â· ${maskPhone(job.phone)}")
+                WorkerLog.add("SMS en curso · SIM ${job.slot + 1} · ${maskPhone(job.phone)}")
             }
             is SmsSender.StartResult.Failed -> {
                 if (jobStore.markFailed(job.attemptId, result.reason)) {
@@ -416,9 +465,24 @@ class WorkerService : Service() {
         }
     }
 
+    /**
+     * Jobs stuck in `sending` longer than STALE_SENDING_MS (e.g. the process was
+     * killed before SmsManager answered) are ambiguous; report them as failed
+     * once so they do not stay orphaned on either side.
+     */
+    private fun sweepStaleSending() {
+        val stale = jobStore.listStaleSending(System.currentTimeMillis() - STALE_SENDING_MS)
+        for (job in stale) {
+            if (jobStore.markFailed(job.attemptId, "interrupted")) {
+                WorkerLog.add("Envío interrumpido sin confirmación local")
+                pushJobState(job.attemptId)
+            }
+        }
+    }
+
     /** Re-attempts jobs that were committed but not yet handed to SmsManager. */
     private fun recoverCommittedJobs() {
-        val now = System.currentTimeMillis()
+        val now = serverNowMs()
         for (job in jobStore.listCommitted()) {
             if (job.expiresAt > 0 && now >= job.expiresAt) {
                 if (jobStore.markFailed(job.attemptId, "expired")) {
@@ -430,26 +494,23 @@ class WorkerService : Service() {
         }
     }
 
-    private fun replayPending() {
+    /**
+     * Replays every terminal job from the last 24 h on each reconnect. The
+     * server is idempotent per attempt_id and OkHttp's send() only means
+     * "queued", so replaying without a synced flag is what guarantees a frame
+     * is never lost when the socket drops right after enqueueing.
+     */
+    private fun replayRecent() {
         replayJob?.cancel()
         replayJob = scope.launch {
             try {
-                val pending = jobStore.listUnsynced()
-                for (job in pending) {
+                val since = System.currentTimeMillis() - REPLAY_WINDOW_MS
+                val recent = jobStore.listReplayable(since, REPLAY_LIMIT)
+                for (job in recent) {
                     if (!connected) break
-                    val events = Wire.jobEvents(job)
-                    if (events.isEmpty()) {
-                        jobStore.markSynced(job.attemptId)
-                        continue
+                    for (ev in Wire.jobEvents(job)) {
+                        if (!sendText(ev)) return@launch
                     }
-                    var allQueued = true
-                    for (ev in events) {
-                        if (!sendText(ev)) {
-                            allQueued = false
-                            break
-                        }
-                    }
-                    if (allQueued) jobStore.markSynced(job.attemptId)
                 }
                 jobStore.prune()
             } catch (e: Exception) {
@@ -461,17 +522,22 @@ class WorkerService : Service() {
     /** Called by SmsStatusReceiver (possibly on main thread) after persisting a state change. */
     fun handleLocalJobChanged(attemptId: String) {
         scope.launch {
-            if (connected) pushJobState(attemptId)
-            else {
-                // Will be replayed from the DB on the next connection.
-                val job = jobStore.get(attemptId) ?: return@launch
-                WorkerLog.updateLastSend(lastSendLabel(job))
+            try {
+                if (connected) {
+                    pushJobState(attemptId)
+                } else {
+                    val job = jobStore.get(attemptId) ?: return@launch
+                    WorkerLog.updateLastSend(lastSendLabel(job))
+                }
+            } catch (_: Exception) {
+                // Service is shutting down or the DB was already closed.
             }
         }
     }
 
     /** Sends the latest state (and its idempotent prefix) over the live socket. */
     private fun pushJobState(attemptId: String) {
+        if (!::jobStore.isInitialized) return
         val job = jobStore.get(attemptId) ?: return
         WorkerLog.updateLastSend(lastSendLabel(job))
         if (!connected) return
@@ -481,16 +547,15 @@ class WorkerService : Service() {
     }
 
     private fun lastSendLabel(job: LocalJob): String = when (job.state) {
-        "delivered" -> "Ãšltimo SMS: entregado"
-        "sent" -> "Ãšltimo SMS: enviado"
-        "failed" -> if (job.sentCode != null) "Ãšltimo SMS: fallÃ³ la entrega" else "Ãšltimo SMS: fallÃ³ el envÃ­o"
-        else -> "Ãšltimo SMS: ${job.state}"
+        "delivered" -> "Último SMS: entregado"
+        "sent" -> "Último SMS: enviado"
+        "failed" -> if (job.sentCode != null || job.deliveryCode != null) "Último SMS: falló la entrega" else "Último SMS: falló el envío"
+        else -> "Último SMS: ${job.state}"
     }
 
     private fun appVersionName(): String {
         return try {
-            val pm = packageManager
-            val info = pm.getPackageInfo(packageName, 0)
+            val info = packageManager.getPackageInfo(packageName, 0)
             info.versionName ?: "1.0.0"
         } catch (_: PackageManager.NameNotFoundException) {
             "1.0.0"
@@ -512,7 +577,7 @@ class WorkerService : Service() {
             try {
                 handleIncoming(text)
             } catch (e: Exception) {
-                WorkerLog.add("Mensaje del servidor invÃ¡lido: ${e.message}")
+                WorkerLog.add("Mensaje del servidor inválido: ${e.message}")
             }
         }
 
@@ -525,7 +590,7 @@ class WorkerService : Service() {
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (webSocket !== socket) return
-            if (code == 4001) WorkerLog.add("Otra sesiÃ³n reemplazÃ³ esta conexiÃ³n")
+            if (code == 4001) WorkerLog.add("Otra sesión reemplazó esta conexión")
             handleSocketClosed("cerrado $code")
         }
 
@@ -533,12 +598,11 @@ class WorkerService : Service() {
             if (webSocket !== socket) return
             val code = response?.code
             if (code == 401 || code == 403) {
-                WorkerLog.add("Servidor rechazÃ³ el token ($code); vuelve a emparejar")
-            } else {
-                WorkerLog.add("Sin conexiÃ³n: ${t.message ?: t.javaClass.simpleName}")
+                handleAuthRejected(code)
+                return
             }
+            WorkerLog.add("Sin conexión: ${t.message ?: t.javaClass.simpleName}")
             handleSocketClosed("error ${code ?: ""}".trim())
         }
     }
 }
-

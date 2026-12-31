@@ -8,17 +8,23 @@ object UrlTools {
     fun normalizeBaseUrl(raw: String): String {
         var value = raw.trim()
         if (value.isEmpty()) return ""
-        if (value.startsWith("wss://", ignoreCase = true)) {
-            value = "https://" + value.substring(6)
-        } else if (value.startsWith("ws://", ignoreCase = true)) {
-            value = "http://" + value.substring(5)
-        } else if (!value.startsWith("http://", ignoreCase = true) && !value.startsWith("https://", ignoreCase = true)) {
-            value = "https://$value"
+        // Lowercase the scheme explicitly: URI preserves case and "HTTPS://host"
+        // would otherwise fail the scheme check below.
+        val sep = value.indexOf("://")
+        if (sep > 0) {
+            value = value.substring(0, sep).lowercase() + value.substring(sep)
+        }
+        value = when {
+            value.startsWith("wss://") -> "https://" + value.substring(6)
+            value.startsWith("ws://") -> "http://" + value.substring(5)
+            value.startsWith("http://") || value.startsWith("https://") -> value
+            else -> "https://$value"
         }
         value = value.trimEnd('/')
         return try {
             val uri = URI(value)
-            if (uri.scheme != "http" && uri.scheme != "https") return ""
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return ""
             if (uri.host.isNullOrBlank()) return ""
             value
         } catch (_: Exception) {

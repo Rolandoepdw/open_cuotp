@@ -398,25 +398,41 @@ const (
 	loginMaxFails = 8
 )
 
-func (l *loginLimiter) allow(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	cutoff := time.Now().Add(-loginWindow)
-	list := l.attempts[key]
+func pruneTimes(list []time.Time, cutoff time.Time) []time.Time {
 	kept := list[:0]
 	for _, t := range list {
 		if t.After(cutoff) {
 			kept = append(kept, t)
 		}
 	}
-	l.attempts[key] = kept
-	return len(kept) < loginMaxFails
+	return kept
 }
 
-func (l *loginLimiter) fail(key string) {
+// reserve atomically records one login attempt before the password is checked.
+// Concurrent attempts cannot slip past the limit because checking and recording
+// happen under the same lock. Successful logins call reset to clear the counter.
+func (l *loginLimiter) reserve(key string) bool {
 	l.mu.Lock()
-	l.attempts[key] = append(l.attempts[key], time.Now())
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	cutoff := now.Add(-loginWindow)
+	if len(l.attempts) > 512 {
+		for k, list := range l.attempts {
+			kept := pruneTimes(list, cutoff)
+			if len(kept) == 0 {
+				delete(l.attempts, k)
+			} else {
+				l.attempts[k] = kept
+			}
+		}
+	}
+	kept := pruneTimes(l.attempts[key], cutoff)
+	if len(kept) >= loginMaxFails {
+		l.attempts[key] = kept
+		return false
+	}
+	l.attempts[key] = append(kept, now)
+	return true
 }
 
 func (l *loginLimiter) reset(key string) {

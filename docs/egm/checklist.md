@@ -75,7 +75,11 @@
 - [x] Redeploy de verificación tras `config apply`: el worker reconectó solo y el
       volumen conservó el emparejamiento.
 - [x] Capturas de revisión visual del dashboard (login, resumen, app, teléfono,
-      métricas, ajustes, móvil).
+      métricas, ajustes, móvil); corregido solapamiento de la barra de guardado en
+      Ajustes y textos truncados en SIM.
+- [x] Revisión Goldfish adversarial (backend y Android) con subagentes de contexto
+      fresco: 0 bloqueantes P0; 4 P1 + 3 P2 backend y 1 P1 + 9 P2 Android resueltos y
+      documentados en `docs/egm/review-goldfish.md`.
 
 ## Riesgos y supuestos abiertos
 
@@ -102,3 +106,5 @@
 | `railway config plan` | configuración al día |
 | Redmi 15 worker | Conectado por `wss://opencuotp-production.up.railway.app/ws/worker` |
 | Persistencia tras redeploy | Worker reconectado, emparejamiento conservado en volumen |
+| Revisión Goldfish | `docs/egm/review-goldfish.md`: hallazgos P1/P2 corregidos con tests |
+| Reinstalación APK release | `Success`; servicio reconecta al abrir la app (health 1 en línea) |

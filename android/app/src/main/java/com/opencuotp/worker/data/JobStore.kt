@@ -18,13 +18,12 @@ data class LocalJob(
     val sentCode: Int?,
     val deliveryCode: Int?,
     val error: String?,
-    val synced: Boolean,
     val updatedAt: Long,
 )
 
 /**
- * Append-only-ish local job table. Keyed by attemptId because the server may
- * retry the same job on another SIM (new attempt) after a timeout or reject.
+ * Local job table. Keyed by attemptId because the server may retry the same
+ * job on another SIM (new attempt) after a timeout or reject.
  */
 class JobStore(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "worker_jobs.db", null, 1) {
@@ -47,7 +46,6 @@ class JobStore(context: Context) :
                 sent_code INTEGER,
                 delivery_code INTEGER,
                 error TEXT,
-                synced INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             )
@@ -60,6 +58,9 @@ class JobStore(context: Context) :
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // v1: no migrations yet.
     }
+
+    private val columns =
+        arrayOf("attempt_id", "job_id", "phone", "body", "slot", "expires_at", "state", "sent_code", "delivery_code", "error", "updated_at")
 
     private fun cursorToJob(c: Cursor): LocalJob {
         fun nullableInt(index: Int): Int? = if (c.isNull(index)) null else c.getInt(index)
@@ -74,17 +75,13 @@ class JobStore(context: Context) :
             sentCode = nullableInt(7),
             deliveryCode = nullableInt(8),
             error = if (c.isNull(9)) null else c.getString(9),
-            synced = c.getInt(10) != 0,
-            updatedAt = c.getLong(12),
+            updatedAt = c.getLong(10),
         )
     }
 
-    private val columns =
-        "attempt_id, job_id, phone, body, slot, expires_at, state, sent_code, delivery_code, error, synced, created_at, updated_at"
-
     @Synchronized
     fun get(attemptId: String): LocalJob? {
-        readableDatabase.query("jobs", columns.split(", ").toTypedArray(), "attempt_id = ?", arrayOf(attemptId), null, null, null).use { c ->
+        readableDatabase.query("jobs", columns, "attempt_id = ?", arrayOf(attemptId), null, null, null).use { c ->
             return if (c.moveToFirst()) cursorToJob(c) else null
         }
     }
@@ -100,7 +97,6 @@ class JobStore(context: Context) :
             put("slot", slot)
             put("expires_at", expiresAt)
             put("state", "accepted")
-            put("synced", 1)
             put("created_at", now)
             put("updated_at", now)
         }
@@ -133,7 +129,6 @@ class JobStore(context: Context) :
         val values = ContentValues().apply {
             put("state", "sent")
             put("sent_code", sentCode)
-            put("synced", 0)
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update(
@@ -146,7 +141,6 @@ class JobStore(context: Context) :
         val values = ContentValues().apply {
             put("state", "failed")
             put("error", error)
-            put("synced", 0)
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update(
@@ -159,7 +153,6 @@ class JobStore(context: Context) :
         val values = ContentValues().apply {
             put("state", "delivered")
             put("delivery_code", deliveryCode)
-            put("synced", 0)
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update(
@@ -167,13 +160,13 @@ class JobStore(context: Context) :
         ) > 0
     }
 
+    /** Accepts a failure receipt even if SENT has not been processed yet. */
     @Synchronized
     fun markDeliveryFailed(attemptId: String, deliveryCode: Int): Boolean {
         val values = ContentValues().apply {
             put("state", "failed")
             put("delivery_code", deliveryCode)
             put("error", "delivery_failed_$deliveryCode")
-            put("synced", 0)
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update(
@@ -181,29 +174,33 @@ class JobStore(context: Context) :
         ) > 0
     }
 
-    @Synchronized
-    fun markSynced(attemptId: String) {
-        val values = ContentValues().apply { put("synced", 1) }
-        writableDatabase.update("jobs", values, "attempt_id = ?", arrayOf(attemptId))
-    }
-
     /** Jobs in committed state whose process died before SmsManager was called. */
     @Synchronized
     fun listCommitted(): List<LocalJob> {
         val out = ArrayList<LocalJob>()
-        readableDatabase.query("jobs", columns.split(", ").toTypedArray(), "state = 'committed'", null, null, null, "updated_at ASC").use { c ->
+        readableDatabase.query("jobs", columns, "state = 'committed'", null, null, null, "updated_at ASC").use { c ->
             while (c.moveToNext()) out.add(cursorToJob(c))
         }
         return out
     }
 
-    /** Terminal states not yet acknowledged/replayed to the server. */
+    /** Rows stuck in `sending` since before cutoffMs (process died mid-send). */
     @Synchronized
-    fun listUnsynced(limit: Int = 100): List<LocalJob> {
+    fun listStaleSending(cutoffMs: Long): List<LocalJob> {
+        val out = ArrayList<LocalJob>()
+        readableDatabase.query("jobs", columns, "state = 'sending' AND updated_at < ?", arrayOf(cutoffMs.toString()), null, null, "updated_at ASC").use { c ->
+            while (c.moveToNext()) out.add(cursorToJob(c))
+        }
+        return out
+    }
+
+    /** Terminal states updated since sinceMs, oldest first. Replayed on every reconnect. */
+    @Synchronized
+    fun listReplayable(sinceMs: Long, limit: Int = 500): List<LocalJob> {
         val out = ArrayList<LocalJob>()
         readableDatabase.query(
-            "jobs", columns.split(", ").toTypedArray(),
-            "synced = 0 AND state IN ('sent','delivered','failed')", null, null, null,
+            "jobs", columns,
+            "state IN ('sent','delivered','failed') AND updated_at >= ?", arrayOf(sinceMs.toString()), null, null,
             "updated_at ASC", limit.toString()
         ).use { c ->
             while (c.moveToNext()) out.add(cursorToJob(c))
@@ -215,10 +212,10 @@ class JobStore(context: Context) :
     fun prune(now: Long = System.currentTimeMillis()) {
         // Accepted jobs never committed are useless after an hour.
         writableDatabase.delete("jobs", "state = 'accepted' AND updated_at < ?", arrayOf((now - 3_600_000L).toString()))
-        // Synced terminal jobs older than 7 days can go.
+        // Terminal rows are replayed on reconnects for 24h; keep a week locally.
         writableDatabase.delete(
             "jobs",
-            "synced = 1 AND state IN ('sent','delivered','failed') AND updated_at < ?",
+            "state IN ('sent','delivered','failed') AND updated_at < ?",
             arrayOf((now - 7L * 24 * 3_600_000L).toString())
         )
     }

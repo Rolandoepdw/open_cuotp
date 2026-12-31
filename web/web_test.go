@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -493,6 +495,13 @@ func TestAdminAndOtpEndToEnd(t *testing.T) {
 			t.Fatalf("device page missing %q", want)
 		}
 	}
+	// The 5-second live partial must show today's real usage, not zeros.
+	_, livePartial := env.get("/partials/devices/" + deviceID)
+	for _, want := range []string{"1 SMS", "300.00 CUP"} {
+		if !strings.Contains(livePartial, want) {
+			t.Fatalf("device live partial missing %q: %s", want, snippet(livePartial))
+		}
+	}
 
 	// Metrics CSV export.
 	req, _ = http.NewRequest(http.MethodGet, env.ts.URL+"/metrics/export.csv", nil)
@@ -605,6 +614,29 @@ func mustFlash(body string) string {
 		return m[1]
 	}
 	return snippet(body)
+}
+
+func TestLoginLimiterReservationIsAtomic(t *testing.T) {
+	l := &loginLimiter{attempts: map[string][]time.Time{}}
+	var wg sync.WaitGroup
+	var okCount atomic.Int32
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if l.reserve("127.0.0.1") {
+				okCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := okCount.Load(); got != loginMaxFails {
+		t.Fatalf("concurrent reserves allowed=%d, want %d", got, loginMaxFails)
+	}
+	l.reset("127.0.0.1")
+	if !l.reserve("127.0.0.1") {
+		t.Fatal("reset should allow a fresh attempt")
+	}
 }
 
 func mustInt64(s string) int64 {

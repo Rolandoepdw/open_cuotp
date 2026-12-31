@@ -531,3 +531,158 @@ func TestStoreErrorPassthrough(t *testing.T) {
 		t.Fatalf("long key err=%+v", e)
 	}
 }
+
+// blockingDispatcher holds the first job in flight so tests can send
+// concurrent requests while a job is still queued (reserved).
+type blockingDispatcher struct {
+	st      *store.Store
+	simID   int64
+	devID   int64
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingDispatcher) Dispatch(req pool.DispatchRequest) <-chan pool.Outcome {
+	ch := make(chan pool.Outcome, 1)
+	go func() {
+		b.once.Do(func() { close(b.started) })
+		<-b.release
+		ctx := context.Background()
+		now := time.Now().UnixMilli()
+		settings, _ := b.st.GetSettings(ctx)
+		sim, _ := b.st.GetSim(ctx, b.simID)
+		cs, cc := store.EffectiveSMSCost(settings, sim)
+		_, _ = b.st.MarkJobSent(ctx, req.JobID, b.simID, b.devID, false, cs, cc, now)
+		ch <- pool.Outcome{Status: pool.OutcomeSent}
+	}()
+	return ch
+}
+
+func TestQueuedJobsReserveQuotaAndBudget(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("app daily quota counts in-flight jobs", func(t *testing.T) {
+		fx := newSvcFixture(t)
+		app := fx.app
+		app.DailySMSLimit = 1
+		updated, err := fx.st.UpdateApp(ctx, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fx.app = updated
+		fx.svc.SetAPIWait(3 * time.Second)
+		bd := &blockingDispatcher{st: fx.st, simID: fx.simID, devID: fx.devID, started: make(chan struct{}), release: make(chan struct{})}
+		fx.svc.disp = bd
+
+		type outcome struct {
+			res SendResult
+			e   *Error
+		}
+		firstCh := make(chan outcome, 1)
+		go func() {
+			r, e := fx.send(t, "+5355551001", "login", "resv-quota-1")
+			firstCh <- outcome{r, e}
+		}()
+		select {
+		case <-bd.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("first dispatch never started")
+		}
+		// The first job is still queued: the quota slot must already be reserved.
+		if _, e := fx.send(t, "+5355551002", "login", "resv-quota-2"); e == nil || e.Code != "app_daily_limit" || e.Status != 429 {
+			t.Fatalf("concurrent second send err=%+v, want app_daily_limit", e)
+		}
+		close(bd.release)
+		select {
+		case out := <-firstCh:
+			if out.e != nil || out.res.Status != "sent" {
+				t.Fatalf("first send: %+v err=%+v", out.res, out.e)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("first send did not finish")
+		}
+		// Now it is sent and still consumes the only slot.
+		if _, e := fx.send(t, "+5355551003", "login", "resv-quota-3"); e == nil || e.Code != "app_daily_limit" {
+			t.Fatalf("post-send third send err=%+v, want app_daily_limit", e)
+		}
+	})
+
+	t.Run("budget reserves estimated cost for queued jobs", func(t *testing.T) {
+		fx := newSvcFixture(t)
+		settings, _ := fx.st.GetSettings(ctx)
+		settings.SMSPriceSaldo = 1
+		settings.SaldoPriceCUP = 20 // 20 CUP per SMS
+		settings.ResendCooldownSeconds = 0
+		if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+			t.Fatal(err)
+		}
+		app := fx.app
+		app.DailyBudgetCUP = 25
+		updated, err := fx.st.UpdateApp(ctx, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fx.app = updated
+		fx.svc.SetAPIWait(3 * time.Second)
+		bd := &blockingDispatcher{st: fx.st, simID: fx.simID, devID: fx.devID, started: make(chan struct{}), release: make(chan struct{})}
+		fx.svc.disp = bd
+		firstCh := make(chan *Error, 1)
+		go func() {
+			_, e := fx.send(t, "+5355551011", "login", "resv-budget-1")
+			firstCh <- e
+		}()
+		select {
+		case <-bd.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("first budget dispatch never started")
+		}
+		// 20 CUP in flight + 20 CUP for the new request > 25 budget.
+		if _, e := fx.send(t, "+5355551012", "login", "resv-budget-2"); e == nil || e.Code != "app_budget_exceeded" {
+			t.Fatalf("concurrent budget send err=%+v, want app_budget_exceeded", e)
+		}
+		close(bd.release)
+		select {
+		case e := <-firstCh:
+			if e != nil {
+				t.Fatalf("first budget send err=%+v", e)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("first budget send did not finish")
+		}
+	})
+
+	t.Run("budget uses highest effective SIM override cost", func(t *testing.T) {
+		fx := newSvcFixture(t)
+		settings, _ := fx.st.GetSettings(ctx)
+		settings.SMSPriceSaldo = 1
+		settings.SaldoPriceCUP = 1 // global: 1 CUP per SMS
+		settings.ResendCooldownSeconds = 0
+		if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+			t.Fatal(err)
+		}
+		sim, err := fx.st.GetSim(ctx, fx.simID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		high := 100.0
+		saldoOverride := 1.0
+		if _, err := fx.st.UpdateSim(ctx, sim.ID, store.SimUpdate{
+			PhoneNumber: "+5355550000", IsActive: true, DailyLimit: 100, MinIntervalSeconds: 0,
+			SMSCostSaldoOverride: &saldoOverride, SaldoPriceCUPOverride: &high, TitularAppID: &fx.app.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		app := fx.app
+		app.DailyBudgetCUP = 50
+		updated, err := fx.st.UpdateApp(ctx, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fx.app = updated
+		// 1 CUP global estimate would pass; the 100 CUP SIM override must block it.
+		if _, e := fx.send(t, "+5355551021", "login", "resv-budget-high"); e == nil || e.Code != "app_budget_exceeded" {
+			t.Fatalf("high-cost SIM override err=%+v, want app_budget_exceeded", e)
+		}
+	})
+}

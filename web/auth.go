@@ -13,12 +13,9 @@ import (
 
 const sessionTTL = 7 * 24 * time.Hour
 
+// clientIP uses the TCP peer address only. Client-supplied forwarding headers
+// are ignored so a caller cannot rotate X-Forwarded-For to dodge throttling.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
-			return first
-		}
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -47,14 +44,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	key := clientIP(r)
 	data := s.baseData(r, nil, "Entrar", "")
 	data["Username"] = username
-	if !s.login.allow(key) {
+	if !s.login.reserve(key) {
 		data["Error"] = "Demasiados intentos fallidos. Espera unos minutos antes de volver a intentar."
 		s.render(w, r, http.StatusTooManyRequests, "page_login", data)
 		return
 	}
 	admin, err := s.st.AuthenticateAdmin(r.Context(), username, password)
 	if errors.Is(err, store.ErrInvalidCredentials) {
-		s.login.fail(key)
 		data["Error"] = "Usuario o contraseña incorrectos."
 		s.render(w, r, http.StatusUnauthorized, "page_login", data)
 		return

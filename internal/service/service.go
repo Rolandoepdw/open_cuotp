@@ -198,44 +198,43 @@ func (s *Service) Send(ctx context.Context, in SendInput) (SendResult, *Error) {
 		}
 	}
 
-	// App quota.
-	if app.DailySMSLimit > 0 {
-		n, err := s.st.CountSentJobsInRange(ctx, app.ID, start, end)
+	// Quotas and budgets reserve capacity under sendMu while the job is still
+	// queued, so concurrent requests cannot overshoot before sent_at is set.
+	var appUsage, globalUsage store.UsageSummary
+	if app.DailySMSLimit > 0 || app.DailyBudgetCUP > 0 {
+		appUsage, err = s.st.UsageInRange(ctx, app.ID, start, end)
 		if err != nil {
 			return SendResult{}, internalErr(err)
-		}
-		if n >= app.DailySMSLimit {
-			return SendResult{}, &Error{Status: 429, Code: "app_daily_limit", Message: "la app alcanzó su cuota diaria de SMS"}
 		}
 	}
-	// Global SMS quota.
-	if settings.GlobalDailySMSLimit > 0 {
-		n, err := s.st.CountSentJobsInRange(ctx, 0, start, end)
+	if settings.GlobalDailySMSLimit > 0 || settings.GlobalDailyBudgetCUP > 0 {
+		globalUsage, err = s.st.UsageInRange(ctx, 0, start, end)
 		if err != nil {
 			return SendResult{}, internalErr(err)
-		}
-		if n >= settings.GlobalDailySMSLimit {
-			return SendResult{}, &Error{Status: 429, Code: "global_daily_limit", Message: "se alcanzó el límite diario global de SMS"}
 		}
 	}
-	// Budgets (conservative using global estimated cost).
-	est := store.EstimatedSMSCost(settings)
-	if app.DailyBudgetCUP > 0 {
-		spent, err := s.st.SumSentCostInRange(ctx, app.ID, start, end)
-		if err != nil {
-			return SendResult{}, internalErr(err)
-		}
-		if spent >= app.DailyBudgetCUP || spent+est > app.DailyBudgetCUP {
-			return SendResult{}, &Error{Status: 429, Code: "app_budget_exceeded", Message: "la app alcanzó su presupuesto diario"}
-		}
+	if app.DailySMSLimit > 0 && appUsage.Sent+appUsage.Queued >= app.DailySMSLimit {
+		return SendResult{}, &Error{Status: 429, Code: "app_daily_limit", Message: "la app alcanzó su cuota diaria de SMS"}
 	}
-	if settings.GlobalDailyBudgetCUP > 0 {
-		spent, err := s.st.SumSentCostInRange(ctx, 0, start, end)
+	if settings.GlobalDailySMSLimit > 0 && globalUsage.Sent+globalUsage.Queued >= settings.GlobalDailySMSLimit {
+		return SendResult{}, &Error{Status: 429, Code: "global_daily_limit", Message: "se alcanzó el límite diario global de SMS"}
+	}
+	if app.DailyBudgetCUP > 0 || settings.GlobalDailyBudgetCUP > 0 {
+		maxCost, err := s.st.MaxEffectiveSMSCost(ctx, settings)
 		if err != nil {
 			return SendResult{}, internalErr(err)
 		}
-		if spent >= settings.GlobalDailyBudgetCUP || spent+est > settings.GlobalDailyBudgetCUP {
-			return SendResult{}, &Error{Status: 429, Code: "global_budget_exceeded", Message: "se alcanzó el presupuesto diario global"}
+		if app.DailyBudgetCUP > 0 {
+			projected := appUsage.CostCUP + float64(appUsage.Queued+1)*maxCost
+			if projected > app.DailyBudgetCUP+1e-9 {
+				return SendResult{}, &Error{Status: 429, Code: "app_budget_exceeded", Message: "la app alcanzó su presupuesto diario"}
+			}
+		}
+		if settings.GlobalDailyBudgetCUP > 0 {
+			projected := globalUsage.CostCUP + float64(globalUsage.Queued+1)*maxCost
+			if projected > settings.GlobalDailyBudgetCUP+1e-9 {
+				return SendResult{}, &Error{Status: 429, Code: "global_budget_exceeded", Message: "se alcanzó el presupuesto diario global"}
+			}
 		}
 	}
 
@@ -302,6 +301,9 @@ func (s *Service) Send(ctx context.Context, in SendInput) (SendResult, *Error) {
 			if out.FailureCode == "no_device" {
 				return SendResult{}, &Error{Status: 503, Code: "no_device", FailureCode: out.FailureCode, Message: "no hay teléfonos disponibles para enviar"}
 			}
+			if out.FailureCode == "sending_disabled" {
+				return SendResult{}, &Error{Status: 503, Code: "sending_disabled", FailureCode: out.FailureCode, Message: "el envío fue desactivado en el panel"}
+			}
 			return SendResult{}, &Error{Status: 502, Code: "send_failed", FailureCode: out.FailureCode, Message: "no se pudo enviar el SMS (" + out.FailureCode + ")"}
 		}
 	case <-timer.C:
@@ -345,6 +347,9 @@ func (s *Service) replayIfExists(ctx context.Context, appID int64, key, reqHash 
 			}
 			if fc == "no_device" {
 				return nil, &Error{Status: 503, Code: "no_device", FailureCode: fc, Message: "no hay teléfonos disponibles para enviar"}
+			}
+			if fc == "sending_disabled" {
+				return nil, &Error{Status: 503, Code: "sending_disabled", FailureCode: fc, Message: "el envío fue desactivado en el panel"}
 			}
 			return nil, &Error{Status: 502, Code: "send_failed", FailureCode: fc, Message: "el envío falló (" + fc + "); usa una nueva Idempotency-Key para reintentar"}
 		}

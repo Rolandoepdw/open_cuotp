@@ -229,22 +229,25 @@ func (s *Store) FindDeviceByPairingCode(ctx context.Context, code string) (Devic
 	return d, err
 }
 
-// CompletePairing rotates the device token (hash), activates the device and
-// records worker-reported metadata. Returns the updated device.
-func (s *Store) CompletePairing(ctx context.Context, deviceID int64, tokenHash, model, androidVersion, appVersion string) (Device, error) {
+// CompletePairing atomically consumes a valid unexpired pairing code, rotates
+// the device token (hash), activates the device and records worker metadata.
+// Concurrent or repeated uses of the same code fail with ErrNotFound because
+// the code hash is part of the UPDATE predicate.
+func (s *Store) CompletePairing(ctx context.Context, code, tokenHash, model, androidVersion, appVersion string) (Device, error) {
 	now := s.nowMs()
+	codeHash := otp.HashPairingCode(code)
 	res, err := s.db.ExecContext(ctx, `UPDATE devices SET
 		token_hash = ?, status = 'active', pairing_code_hash = NULL, pairing_expires_at = NULL,
 		paired_at = ?, model = ?, android_version = ?, app_version = ?, updated_at = ?
-		WHERE id = ?`,
-		tokenHash, now, truncate(model, 80), truncate(androidVersion, 40), truncate(appVersion, 40), now, deviceID)
+		WHERE pairing_code_hash = ? AND pairing_expires_at > ?`,
+		tokenHash, now, truncate(model, 80), truncate(androidVersion, 40), truncate(appVersion, 40), now, codeHash, now)
 	if err != nil {
 		return Device{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Device{}, ErrNotFound
 	}
-	return s.GetDevice(ctx, deviceID)
+	return s.DeviceByTokenHash(ctx, tokenHash)
 }
 
 // DeviceByTokenHash resolves a bearer token hash for WebSocket auth.

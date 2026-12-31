@@ -547,6 +547,63 @@ func TestSelectionTiersQuotaAndCrossAppSetting(t *testing.T) {
 	}
 }
 
+func TestDispatchFailsWhenSendingDisabled(t *testing.T) {
+	fx := newPoolFixture(t)
+	ctx := context.Background()
+	dev, _ := fx.addDevice("Titular", "+5355550801", &fx.app.ID)
+	w := fx.connect(dev.ID)
+	w.hello()
+	_, jobID := fx.createJob("+5355550800")
+	settings, err := fx.st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.SendingEnabled = false
+	if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	ch := fx.dispatch(jobID, "+5355550800")
+	out := awaitOutcome(t, ch)
+	if out.Status != OutcomeFailed || out.FailureCode != "sending_disabled" {
+		t.Fatalf("outcome=%+v, want failed sending_disabled", out)
+	}
+	job, _ := fx.st.GetJob(ctx, jobID)
+	if job.Status != "failed" || job.FailureCode == nil || *job.FailureCode != "sending_disabled" {
+		t.Fatalf("job=%+v", job)
+	}
+	attempts, _ := fx.st.ListAttemptsByJob(ctx, jobID)
+	if len(attempts) != 0 {
+		t.Fatalf("kill switch should prevent offering, got attempts=%+v", attempts)
+	}
+}
+
+func TestDrainBufferedSentEventMarksJobSent(t *testing.T) {
+	fx := newPoolFixture(t)
+	ctx := context.Background()
+	dev, sim := fx.addDevice("Titular", "+5355550901", &fx.app.ID)
+	otpID, jobID := fx.createJob("+5355550900")
+	attempt := &store.SMSAttempt{JobID: jobID, SimID: sim.ID, DeviceID: dev.ID}
+	if err := fx.st.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan workerMsg, 4)
+	zero := 0
+	ch <- workerMsg{Type: TypeJobStarted, JobID: jobID, AttemptID: attempt.ID}
+	ch <- workerMsg{Type: TypeJobSent, JobID: jobID, AttemptID: attempt.ID, ResultCode: &zero}
+	sent, failCode := fx.m.drainBufferedEvents(dev.ID, ch)
+	if !sent || failCode != "" {
+		t.Fatalf("drain sent=%v failCode=%q, want true and empty", sent, failCode)
+	}
+	job, _ := fx.st.GetJob(ctx, jobID)
+	if job.Status != "sent" || job.SentAt == nil || job.CostCUP == nil || *job.CostCUP != 1 {
+		t.Fatalf("job after drained sent: %+v", job)
+	}
+	o, _ := fx.st.GetOTPRequest(ctx, otpID)
+	if o.CodeCiphertext != nil {
+		t.Fatal("ciphertext not cleared after drained sent")
+	}
+}
+
 func TestStaleWorkersGoOffline(t *testing.T) {
 	fx := newPoolFixture(t)
 	dev, _ := fx.addDevice("Redmi 8", "+5355550701", &fx.app.ID)

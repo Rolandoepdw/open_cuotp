@@ -58,23 +58,18 @@ func (s *Server) handleWorkerPair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_pairing_code", "message": "código de emparejamiento inválido o vencido"})
 		return
 	}
-	dev, err := s.st.FindDeviceByPairingCode(r.Context(), req.Code)
+	token, tokenHash := otp.GenerateDeviceToken()
+	updated, err := s.st.CompletePairing(r.Context(), req.Code, tokenHash, req.Model, req.AndroidVersion, req.AppVersion)
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_pairing_code", "message": "código de emparejamiento inválido o vencido"})
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error", "message": "error interno"})
-		return
-	}
-	token, tokenHash := otp.GenerateDeviceToken()
-	updated, err := s.st.CompletePairing(r.Context(), dev.ID, tokenHash, req.Model, req.AndroidVersion, req.AppVersion)
-	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error", "message": "no se pudo completar el emparejamiento"})
 		return
 	}
 	// Any previous socket for this device used the old token.
-	s.pool.DisconnectDevice(dev.ID)
+	s.pool.DisconnectDevice(updated.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_id":                  updated.ID,
 		"device_name":                updated.Name,
