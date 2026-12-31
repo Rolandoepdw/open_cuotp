@@ -2,11 +2,57 @@ package com.opencuotp.worker.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.io.File
 
-/** Local persistent configuration of the worker. Token stays in app-private storage. */
+/**
+ * Local persistent configuration of the worker. Token stays in app-private storage.
+ *
+ * Uses device-protected storage so the boot receiver and foreground service can
+ * start before the first unlock after a reboot. Pairings created by older versions
+ * (credential-protected storage) are migrated once the user unlocks.
+ */
 class Prefs(context: Context) {
-    private val sp: SharedPreferences =
-        context.applicationContext.getSharedPreferences("opencuotp_worker", Context.MODE_PRIVATE)
+    private val app: Context = context.applicationContext
+    private val sp: SharedPreferences = app
+        .createDeviceProtectedStorageContext()
+        .getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+
+    init {
+        migrateLegacyStorage()
+    }
+
+    private fun migrateLegacyStorage() {
+        synchronized(migrationLock) {
+            if (sp.getBoolean(KEY_MIGRATED, false) || deviceToken.isNotEmpty()) return
+            val legacyFile = File(app.dataDir, "shared_prefs/$FILE_NAME.xml")
+            if (!legacyFile.exists()) return
+            try {
+                val legacy = app.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+                val values = legacy.all
+                if (values.isEmpty()) return
+                val editor = sp.edit()
+                for ((key, value) in values) {
+                    when (value) {
+                        is Boolean -> editor.putBoolean(key, value)
+                        is Long -> editor.putLong(key, value)
+                        is Int -> editor.putInt(key, value)
+                        is Float -> editor.putFloat(key, value)
+                        is String -> editor.putString(key, value)
+                    }
+                }
+                editor.putBoolean(KEY_MIGRATED, true)
+                if (editor.commit()) {
+                    try {
+                        app.deleteSharedPreferences(FILE_NAME)
+                    } catch (_: Exception) {
+                    }
+                }
+            } catch (_: IllegalStateException) {
+                // Credential storage is still locked; retry after the first unlock.
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     var serverUrl: String
         get() = sp.getString("server_url", "") ?: ""
@@ -49,6 +95,7 @@ class Prefs(context: Context) {
             .putString("device_name", name)
             .putLong("heartbeat_ms", heartbeatMs.coerceIn(5_000L, 120_000L))
             .putBoolean("worker_enabled", true)
+            .putBoolean(KEY_MIGRATED, true)
             .apply()
     }
 
@@ -59,5 +106,11 @@ class Prefs(context: Context) {
             .remove("device_id")
             .remove("device_name")
             .apply()
+    }
+
+    private companion object {
+        const val FILE_NAME = "opencuotp_worker"
+        const val KEY_MIGRATED = "storage_migrated_v2"
+        val migrationLock = Any()
     }
 }

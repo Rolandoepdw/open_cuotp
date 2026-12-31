@@ -24,9 +24,17 @@ data class LocalJob(
 /**
  * Local job table. Keyed by attemptId because the server may retry the same
  * job on another SIM (new attempt) after a timeout or reject.
+ *
+ * Stored in device-protected storage so the service and SMS receipts keep
+ * working when started before the first unlock after a reboot.
  */
 class JobStore(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "worker_jobs.db", null, 1) {
+    SQLiteOpenHelper(
+        context.applicationContext.createDeviceProtectedStorageContext(),
+        "worker_jobs.db",
+        null,
+        1
+    ) {
 
     init {
         setWriteAheadLoggingEnabled(true)
