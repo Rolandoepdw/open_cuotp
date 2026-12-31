@@ -71,14 +71,14 @@ func parseLogFilters(r *http.Request, settings store.Settings) (logFilters, stri
 	}
 	if fromDay.After(toDay) {
 		if msg == "" {
-			msg = "La fecha desde no puede ser posterior a la fecha hasta."
+			msg = "La fecha desde no puede ser posterior a la fecha hasta; se intercambiaron."
 		}
 		fromDay, toDay = toDay, fromDay
+		f.From = fromDay.Format("2006-01-02")
+		f.To = toDay.Format("2006-01-02")
 	}
-	start := time.Date(fromDay.Year(), fromDay.Month(), fromDay.Day(), 0, 0, 0, 0, loc)
-	end := time.Date(toDay.Year(), toDay.Month(), toDay.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1)
-	f.FromMs = start.UnixMilli()
-	f.ToMs = end.UnixMilli()
+	f.FromMs, _ = store.DayBoundsForDate(fromDay.Year(), fromDay.Month(), fromDay.Day(), loc)
+	_, f.ToMs = store.DayBoundsForDate(toDay.Year(), toDay.Month(), toDay.Day(), loc)
 	return f, msg
 }
 
@@ -120,8 +120,21 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	apps, _ := s.st.ListApps(ctx)
 	f, warn := parseLogFilters(r, settings)
+	if f.AppID > 0 {
+		known := false
+		for _, a := range apps {
+			if a.ID == f.AppID {
+				known = true
+				break
+			}
+		}
+		if !known {
+			s.notFound(w, r)
+			return
+		}
+	}
 	if warn != "" {
-		data["Error"] = warn
+		data["Notice"] = warn
 	}
 	const pageSize = 25
 	rows, total, err := s.st.ListLogs(ctx, store.LogFilter{
@@ -136,6 +149,18 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	pages := (total + pageSize - 1) / pageSize
 	if pages < 1 {
 		pages = 1
+	}
+	if f.Page > pages {
+		f.Page = pages
+		rows, total, err = s.st.ListLogs(ctx, store.LogFilter{
+			AppID: f.AppID, Status: f.Status, FromMs: f.FromMs, ToMs: f.ToMs,
+			Query: f.Query, Page: f.Page, PageSize: pageSize,
+		})
+		if err != nil {
+			slog.Error("list logs failed", "err", err)
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
 	}
 	data["Apps"] = apps
 	data["Logs"] = rows
@@ -170,7 +195,7 @@ func (s *Server) handleLogDetail(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	otpReq, err := s.st.GetOTPRequest(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {

@@ -66,13 +66,25 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "page_devices", data)
 }
 
+func onlineFromLives(lives []DeviceLive) int {
+	n := 0
+	for i := range lives {
+		if lives[i].Online {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *Server) handleDevicesPartial(w http.ResponseWriter, r *http.Request) {
 	lives, _, _, _, err := s.deviceLives(r)
 	if err != nil {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, "devices_list", map[string]any{"Devices": lives, "TF": s.tf(r)})
+	s.render(w, r, http.StatusOK, "devices_list_partial", map[string]any{
+		"Devices": lives, "TF": s.tf(r), "OnlineCount": onlineFromLives(lives), "IsPartial": true,
+	})
 }
 
 func (s *Server) issuePairingCode(r *http.Request, deviceID int64) (string, int64, error) {
@@ -142,6 +154,7 @@ func (s *Server) renderDeviceDetail(w http.ResponseWriter, r *http.Request, dev 
 }
 
 func (s *Server) handleDeviceCreate(w http.ResponseWriter, r *http.Request) {
+	sess := sessionFrom(r)
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	dev, err := s.st.CreateDevice(r.Context(), name)
 	if err != nil {
@@ -151,22 +164,22 @@ func (s *Server) handleDeviceCreate(w http.ResponseWriter, r *http.Request) {
 	code, exp, err := s.issuePairingCode(r, dev.ID)
 	if err != nil {
 		slog.Error("issue pairing code failed", "err", err)
-		redirect(w, r, "/devices/"+strconv.FormatInt(dev.ID, 10))
+		redirectErr(w, r, "/devices/"+strconv.FormatInt(dev.ID, 10), "No se pudo generar el código de emparejamiento.")
 		return
 	}
-	dev, _ = s.st.GetDevice(r.Context(), dev.ID)
-	s.renderDeviceDetail(w, r, dev, code, exp, "", http.StatusOK)
+	token := s.reveals.put(sess.AdminID, "pairing", dev.ID, code, time.UnixMilli(exp))
+	redirect(w, r, fmt.Sprintf("/devices/%d?reveal=%s", dev.ID, token))
 }
 
 func (s *Server) handleDeviceDetail(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	dev, err := s.st.GetDevice(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {
@@ -174,13 +187,21 @@ func (s *Server) handleDeviceDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-	s.renderDeviceDetail(w, r, dev, "", 0, "", http.StatusOK)
+	newCode := ""
+	if sess := sessionFrom(r); sess != nil {
+		newCode, _ = s.reveals.take(r.URL.Query().Get("reveal"), sess.AdminID, "pairing", dev.ID)
+	}
+	var exp int64
+	if newCode != "" && dev.PairingExpiresAt != nil {
+		exp = *dev.PairingExpiresAt
+	}
+	s.renderDeviceDetail(w, r, dev, newCode, exp, "", http.StatusOK)
 }
 
 func (s *Server) handleDeviceLivePartial(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	lives, _, _, _, err := s.deviceLives(r)
@@ -191,17 +212,64 @@ func (s *Server) handleDeviceLivePartial(w http.ResponseWriter, r *http.Request)
 	}
 	for i := range lives {
 		if lives[i].Device.ID == id {
-			s.render(w, r, http.StatusOK, "device_live", map[string]any{"DeviceLive": lives[i], "TF": s.tf(r)})
+			s.render(w, r, http.StatusOK, "device_live_partial", map[string]any{
+				"DeviceLive": lives[i], "TF": s.tf(r), "OnlineCount": onlineFromLives(lives), "IsPartial": true,
+			})
 			return
 		}
 	}
-	http.NotFound(w, r)
+	s.notFound(w, r)
+}
+
+func (s *Server) handleDeviceSimsPartial(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.notFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	if _, err := s.st.GetDevice(ctx, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.notFound(w, r)
+			return
+		}
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	settings, err := s.st.GetSettings(ctx)
+	if err != nil {
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	apps, err := s.st.ListApps(ctx)
+	if err != nil {
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	sims, err := s.st.ListSimsByDevice(ctx, id)
+	if err != nil {
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	start, end := settings.DayBounds(time.Now())
+	usage, err := s.st.SimUsageForRange(ctx, start, end)
+	if err != nil {
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	data := s.baseData(r, sessionFrom(r), "Teléfono", "devices")
+	data["Sims"] = buildSimViews(settings, sims, appNameMap(apps), usage)
+	data["Settings"] = settings
+	data["Apps"] = apps
+	data["OnlineCount"] = len(s.pool.Hub().OnlineIDs())
+	data["IsPartial"] = true
+	s.render(w, r, http.StatusOK, "sims_live_partial", data)
 }
 
 func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	back := "/devices/" + strconv.FormatInt(id, 10)
@@ -212,7 +280,7 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.st.UpdateDevice(r.Context(), id, r.PostFormValue("name"), maxInflight); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			http.NotFound(w, r)
+			s.notFound(w, r)
 			return
 		}
 		redirectErr(w, r, back, err.Error())
@@ -224,25 +292,26 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDevicePairingCode(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	ctx := r.Context()
-	dev, err := s.st.GetDevice(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
+	if _, err := s.st.GetDevice(ctx, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.notFound(w, r)
+			return
+		}
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-	code, exp, err := s.issuePairingCode(r, dev.ID)
+	code, exp, err := s.issuePairingCode(r, id)
 	if err != nil {
 		redirectErr(w, r, "/devices/"+strconv.FormatInt(id, 10), "No se pudo generar el código de emparejamiento.")
 		return
 	}
-	s.renderDeviceDetail(w, r, dev, code, exp, "", http.StatusOK)
+	sess := sessionFrom(r)
+	token := s.reveals.put(sess.AdminID, "pairing", id, code, time.UnixMilli(exp))
+	redirect(w, r, fmt.Sprintf("/devices/%d?reveal=%s", id, token))
 }
 
 func (s *Server) handleDevicePause(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +325,7 @@ func (s *Server) handleDeviceResume(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setDeviceStatus(w http.ResponseWriter, r *http.Request, status, okMsg string) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	back := "/devices/" + strconv.FormatInt(id, 10)
@@ -270,7 +339,7 @@ func (s *Server) setDeviceStatus(w http.ResponseWriter, r *http.Request, status,
 func (s *Server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if _, err := s.st.RevokeDevice(r.Context(), id); err != nil {
@@ -284,13 +353,13 @@ func (s *Server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSimUpdate(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	ctx := r.Context()
 	sim, err := s.st.GetSim(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {

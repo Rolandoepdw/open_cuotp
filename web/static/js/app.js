@@ -96,7 +96,14 @@
     var countEl = form.querySelector("[data-tpl-count]");
     var warnEl = form.querySelector("[data-tpl-warn]");
     var raw = bodyInput.value || "";
-    var rendered = raw.replace(/\{code\}/g, "000000").replace(/\{minutes\}/g, "5");
+    // Preview with the real effective values for this app (code digits and TTL
+    // minutes); server validation uses the same effective values.
+    var digits = parseInt(form.getAttribute("data-tpl-digits") || "6", 10);
+    if (!(digits >= 4 && digits <= 8)) digits = 6;
+    var minutes = parseInt(form.getAttribute("data-tpl-minutes") || "5", 10);
+    if (!(minutes >= 1 && minutes <= 60)) minutes = 5;
+    var codeSample = new Array(digits + 1).join("0");
+    var rendered = raw.replace(/\{code\}/g, codeSample).replace(/\{minutes\}/g, String(minutes));
     if (!raw.trim()) {
       if (bubble) bubble.textContent = "";
       if (countEl) {
@@ -113,7 +120,7 @@
     if (countEl) countEl.textContent = rendered.length + " / 160";
     if (warnEl) {
       var message = "";
-      var leftover = rendered.replace(/000000/g, "").replace(/5/g, "");
+      var leftover = raw.replace(/\{code\}/g, "").replace(/\{minutes\}/g, "");
       if (raw.indexOf("{code}") === -1) {
         message = "Falta {code}: el SMS no llevaría el código.";
       } else if (leftover.indexOf("{") !== -1 || leftover.indexOf("}") !== -1) {
@@ -170,11 +177,50 @@
     update();
   }
 
+  // --- Live SIM cards guard ------------------------------------------------
+  // Polling must not wipe a SIM form while the admin is editing it.
+  window.canRefreshSims = function () {
+    var region = document.getElementById("sims-live");
+    if (!region) return false;
+    if (region.getAttribute("data-dirty") === "1") return false;
+    var active = document.activeElement;
+    if (active && region.contains(active) && /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(active.tagName)) {
+      return false;
+    }
+    return true;
+  };
+
+  function initSimsLiveGuard() {
+    function markDirty(ev) {
+      var region = document.getElementById("sims-live");
+      if (region && ev.target && region.contains(ev.target)) {
+        region.setAttribute("data-dirty", "1");
+      }
+    }
+    document.addEventListener("input", markDirty);
+    document.addEventListener("change", markDirty);
+    document.addEventListener("submit", function (ev) {
+      var region = document.getElementById("sims-live");
+      if (region && ev.target && region.contains(ev.target)) {
+        region.removeAttribute("data-dirty");
+      }
+    });
+    // htmx cancels the request when the event is prevented, so a focused or
+    // dirty SIM form is never wiped by the 5s poll.
+    document.addEventListener("htmx:beforeRequest", function (ev) {
+      var elt = ev.detail && ev.detail.elt;
+      if (elt && elt.id === "sims-live" && !window.canRefreshSims()) {
+        ev.preventDefault();
+      }
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initToasts();
     initCopyButtons();
     initConfirms();
     initTemplatePreviews();
     initCostPreview();
+    initSimsLiveGuard();
   });
 })();

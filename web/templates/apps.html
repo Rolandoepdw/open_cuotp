@@ -82,7 +82,7 @@
             <span class="tpl-chevron">{{template "icon_chevron"}}</span>
           </summary>
           <div class="tpl-body">
-            <form method="post" action="/templates/{{.ID}}" class="tpl-form" data-tpl-form>
+            <form method="post" action="/templates/{{.ID}}" class="tpl-form" data-tpl-form data-tpl-digits="{{$.Settings.OTPCodeDigits}}" data-tpl-minutes="{{div $.EffectiveTTL 60}}">
               <input type="hidden" name="_csrf" value="{{$.CSRF}}">
               <div class="form-grid">
                 <div class="field">
@@ -127,7 +127,7 @@
           <p class="section-sub">Texto plano GSM-7 de un solo segmento: hasta 160 caracteres, sin acentos como á, í, ó, ú ni emoji.</p>
         </div>
       </div>
-      <form method="post" action="/apps/{{.App.ID}}/templates" class="tpl-form" data-tpl-form>
+      <form method="post" action="/apps/{{.App.ID}}/templates" class="tpl-form" data-tpl-form data-tpl-digits="{{.Settings.OTPCodeDigits}}" data-tpl-minutes="{{div .EffectiveTTL 60}}">
         <input type="hidden" name="_csrf" value="{{.CSRF}}">
         <div class="form-grid">
           <div class="field">
@@ -177,8 +177,8 @@
           <div class="form-grid form-grid-2">
             <div class="field">
               <label for="app-ttl">TTL (segundos)</label>
-              <input id="app-ttl" name="otp_ttl_seconds" type="number" min="30" max="3600" value="{{.TF.IntPtr .App.OTPTTLSeconds}}" placeholder="{{.GlobalTTL}}">
-              <span class="hint">Vacío hereda {{.TF.Duration .GlobalTTL}}</span>
+              <input id="app-ttl" name="otp_ttl_seconds" type="number" min="60" max="3600" step="60" value="{{.TF.IntPtr .App.OTPTTLSeconds}}" placeholder="{{.GlobalTTL}}">
+              <span class="hint">Vacío hereda {{.TF.Duration .GlobalTTL}} · múltiplo de 60</span>
             </div>
             <div class="field">
               <label for="app-attempts">Intentos máximos</label>
@@ -198,7 +198,7 @@
             </div>
             <div class="field">
               <label for="app-budget">Presupuesto CUP/día</label>
-              <input id="app-budget" name="daily_budget_cup" type="text" inputmode="decimal" value="{{.TF.CUPRaw .App.DailyBudgetCUP}}" required>
+              <input id="app-budget" name="daily_budget_cup" type="text" inputmode="decimal" value="{{.TF.MoneyInput .App.DailyBudgetCUP}}" required>
               <span class="hint">0 = sin presupuesto propio</span>
             </div>
           </div>

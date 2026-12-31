@@ -2,10 +2,12 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Rolandoepdw/open_cuotp/internal/store"
 )
@@ -81,24 +83,26 @@ func (s *Server) renderAppDetail(w http.ResponseWriter, r *http.Request, app sto
 }
 
 func (s *Server) handleAppCreate(w http.ResponseWriter, r *http.Request) {
+	sess := sessionFrom(r)
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	app, key, err := s.st.CreateApp(r.Context(), name)
 	if err != nil {
 		redirectErr(w, r, "/apps", err.Error())
 		return
 	}
-	s.renderAppDetail(w, r, app, key, "", http.StatusOK)
+	token := s.reveals.put(sess.AdminID, "api_key", app.ID, key, time.Now().Add(15*time.Minute))
+	redirect(w, r, fmt.Sprintf("/apps/%d?reveal=%s", app.ID, token))
 }
 
 func (s *Server) handleAppDetail(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	app, err := s.st.GetApp(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {
@@ -106,19 +110,23 @@ func (s *Server) handleAppDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-	s.renderAppDetail(w, r, app, "", "", http.StatusOK)
+	newKey := ""
+	if sess := sessionFrom(r); sess != nil {
+		newKey, _ = s.reveals.take(r.URL.Query().Get("reveal"), sess.AdminID, "api_key", app.ID)
+	}
+	s.renderAppDetail(w, r, app, newKey, "", http.StatusOK)
 }
 
 func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	ctx := r.Context()
 	app, err := s.st.GetApp(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {
@@ -163,34 +171,40 @@ func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAppRotateKey(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
+	sess := sessionFrom(r)
 	app, key, err := s.st.RotateAppKey(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {
 		redirectErr(w, r, "/apps/"+strconv.FormatInt(id, 10), "No se pudo rotar la API key.")
 		return
 	}
-	s.renderAppDetail(w, r, app, key, "", http.StatusOK)
+	token := s.reveals.put(sess.AdminID, "api_key", app.ID, key, time.Now().Add(15*time.Minute))
+	redirect(w, r, fmt.Sprintf("/apps/%d?reveal=%s", app.ID, token))
 }
 
 func (s *Server) handleAppDelete(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	err = s.st.DeleteApp(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {
-		redirectErr(w, r, "/apps/"+strconv.FormatInt(id, 10), err.Error())
+		msg := err.Error()
+		if errors.Is(err, store.ErrConflict) {
+			msg = "No se puede eliminar la app porque tiene historial de OTP; desactívala en su lugar."
+		}
+		redirectErr(w, r, "/apps/"+strconv.FormatInt(id, 10), msg)
 		return
 	}
 	redirectOK(w, r, "/apps", "App eliminada.")
@@ -199,7 +213,7 @@ func (s *Server) handleAppDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTemplateCreate(w http.ResponseWriter, r *http.Request) {
 	appID, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	back := "/apps/" + strconv.FormatInt(appID, 10)
@@ -218,12 +232,12 @@ func (s *Server) handleTemplateCreate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTemplateUpdate(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	tpl, err := s.st.GetTemplate(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {
@@ -246,12 +260,12 @@ func (s *Server) handleTemplateUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTemplateDelete(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	tpl, err := s.st.GetTemplate(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+		s.notFound(w, r)
 		return
 	}
 	if err != nil {

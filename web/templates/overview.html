@@ -4,7 +4,7 @@
   <div class="hero-copy">
     <p class="hero-kicker">Resumen de hoy</p>
     <h2 class="hero-title">{{if gt .OnlineDevices 0}}La centralita está en línea.{{else if gt .TotalDevices 0}}Ningún teléfono está conectado.{{else}}Tu primera línea empieza aquí.{{end}}</h2>
-    <p class="hero-sub">{{if gt .TotalDevices 0}}{{.OnlineDevices}} de {{.TotalDevices}} teléfonos conectados · {{.ActiveSims}} SIM activas · {{.ActiveApps}} apps encendidas.{{else}}Empareja un teléfono Android, configura sus SIM y OpenCuOTP empieza a enviar códigos por tus propias líneas.{{end}}</p>
+    <p class="hero-sub">{{if gt .TotalDevices 0}}{{.OnlineDevices}} de {{.TotalDevices}} teléfonos conectados · {{.ActiveSims}} SIM listas · {{.ActiveApps}} apps encendidas.{{else}}Empareja un teléfono Android, configura sus SIM y OpenCuOTP empieza a enviar códigos por tus propias líneas.{{end}}</p>
     <div class="hero-actions">
       <a class="btn btn-accent" href="/devices">{{if gt .TotalDevices 0}}Gestionar teléfonos{{else}}Emparejar un teléfono{{end}}</a>
       {{if gt .AppsCount 0}}<a class="btn btn-ghost-light" href="/logs">Ver registros</a>{{else}}<a class="btn btn-ghost-light" href="/apps">Crear una app</a>{{end}}
@@ -58,7 +58,7 @@
   <div class="stat">
     <div class="stat-value">{{.Today.Verified}}</div>
     <div class="stat-label">Verificados</div>
-    <div class="stat-sub">tasa {{.TF.Rate .Today.Verified .Today.Requests}}</div>
+    <div class="stat-sub">tasa {{.TF.Rate .Today.Verified .Today.Sent}} de enviados</div>
   </div>
   <div class="stat">
     <div class="stat-value stat-money">{{.TF.CUP .Today.CostCUP}}</div>
@@ -202,3 +202,5 @@
   {{end}}
 </section>
 {{end}}
+
+{{define "overview_live_partial"}}{{template "overview_live" .}}{{if .IsPartial}}{{template "chrome_oob" .}}{{end}}{{end}}

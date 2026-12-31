@@ -36,24 +36,73 @@ var staticFS embed.FS
 
 const sessionCookie = "ocu_session"
 
+type revealItem struct {
+	adminID   int64
+	targetID  int64
+	kind      string
+	value     string
+	expiresAt time.Time
+}
+
+// revealStore keeps one-time secrets (new API keys and pairing codes) between
+// the POST and the redirected GET so refreshing the page never re-executes a
+// rotation/creation or re-exposes a secret.
+type revealStore struct {
+	mu    sync.Mutex
+	items map[string]revealItem
+}
+
+func (rs *revealStore) put(adminID int64, kind string, targetID int64, value string, expiresAt time.Time) string {
+	token := otp.NewID("rv")
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	now := time.Now()
+	for k, it := range rs.items {
+		if now.After(it.expiresAt) {
+			delete(rs.items, k)
+		}
+	}
+	rs.items[token] = revealItem{adminID: adminID, targetID: targetID, kind: kind, value: value, expiresAt: expiresAt}
+	return token
+}
+
+func (rs *revealStore) take(token string, adminID int64, kind string, targetID int64) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	it, ok := rs.items[token]
+	if !ok {
+		return "", false
+	}
+	if time.Now().After(it.expiresAt) || it.adminID != adminID || it.kind != kind || it.targetID != targetID {
+		return "", false
+	}
+	delete(rs.items, token)
+	return it.value, true
+}
+
 // Server holds HTTP dependencies.
 type Server struct {
-	cfg    config.Config
-	st     *store.Store
-	svc    *service.Service
-	pool   *pool.Manager
-	secret []byte
-	mux    *http.ServeMux
-	tmpl   *template.Template
-	login  *loginLimiter
+	cfg     config.Config
+	st      *store.Store
+	svc     *service.Service
+	pool    *pool.Manager
+	secret  []byte
+	mux     *http.ServeMux
+	tmpl    *template.Template
+	login   *loginLimiter
+	reveals *revealStore
 }
 
 // New constructs the web server and parses embedded templates.
 func New(cfg config.Config, st *store.Store, svc *service.Service, pm *pool.Manager, secret []byte) (*Server, error) {
 	s := &Server{
 		cfg: cfg, st: st, svc: svc, pool: pm, secret: secret,
-		mux:   http.NewServeMux(),
-		login: &loginLimiter{attempts: map[string][]time.Time{}},
+		mux:     http.NewServeMux(),
+		login:   &loginLimiter{attempts: map[string][]time.Time{}},
+		reveals: &revealStore{items: map[string]revealItem{}},
 	}
 	funcs := template.FuncMap{
 		"add": func(a, b int) int { return a + b },
@@ -120,6 +169,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /devices", s.requireAdmin(s.requireCSRF(s.handleDeviceCreate)))
 	mux.HandleFunc("GET /devices/{id}", s.requireAdmin(s.handleDeviceDetail))
 	mux.HandleFunc("GET /partials/devices/{id}", s.requireAdmin(s.handleDeviceLivePartial))
+	mux.HandleFunc("GET /partials/devices/{id}/sims", s.requireAdmin(s.handleDeviceSimsPartial))
 	mux.HandleFunc("POST /devices/{id}", s.requireAdmin(s.requireCSRF(s.handleDeviceUpdate)))
 	mux.HandleFunc("POST /devices/{id}/pairing-code", s.requireAdmin(s.requireCSRF(s.handleDevicePairingCode)))
 	mux.HandleFunc("POST /devices/{id}/pause", s.requireAdmin(s.requireCSRF(s.handleDevicePause)))
@@ -171,7 +221,13 @@ func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found", "message": "ruta no encontrada"})
 		return
 	}
+	s.notFound(w, r)
+}
+
+// notFound renders the styled standalone 404 page for admin/dashboard routes.
+func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNotFound)
 	data := map[string]any{"Title": "Página no encontrada"}
 	_ = s.tmpl.ExecuteTemplate(w, "page_not_found", data)
@@ -324,17 +380,32 @@ func appFrom(r *http.Request) store.App {
 	return app
 }
 
+func isHTMX(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("HX-Request")), "true")
+}
+
+// redirectToLogin sends HTMX partial requests a full-page redirect header
+// instead of a 303+login HTML that htmx would inject inside the live panel.
+func redirectToLogin(w http.ResponseWriter, r *http.Request) {
+	if isHTMX(r) {
+		w.Header().Set("HX-Redirect", "/login")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	redirect(w, r, "/login")
+}
+
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(sessionCookie)
 		if err != nil || c.Value == "" {
-			redirect(w, r, "/login")
+			redirectToLogin(w, r)
 			return
 		}
 		sess, err := s.st.GetSession(r.Context(), c.Value)
 		if err != nil {
 			http.SetCookie(w, s.expiredCookie())
-			redirect(w, r, "/login")
+			redirectToLogin(w, r)
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxSessionKey, &sess)
