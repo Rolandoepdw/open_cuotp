@@ -1,0 +1,415 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/store"
+)
+
+func TestProbeSettingsRounding(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	s, err := env.st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SMSPriceSaldo = 2.0
+	s.SaldoPriceCUP = 5.5556
+	s.GlobalDailyBudgetCUP = 100.1234
+	if _, err := env.st.UpdateSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	_, body := env.get("/settings")
+	re := regexp.MustCompile(`name="saldo_price_cup" type="text" inputmode="decimal" value="([^"]+)"`)
+	m := re.FindStringSubmatch(body)
+	t.Logf("settings input saldo_price_cup=%q", m[1])
+	re2 := regexp.MustCompile(`name="sms_price_saldo" type="text" inputmode="decimal" value="([^"]+)"`)
+	m2 := re2.FindStringSubmatch(body)
+	t.Logf("settings input sms_price_saldo=%q", m2[1])
+	re3 := regexp.MustCompile(`name="global_daily_budget_cup" type="text" inputmode="decimal" value="([^"]+)"`)
+	m3 := re3.FindStringSubmatch(body)
+	t.Logf("settings input global_daily_budget_cup=%q", m3[1])
+	for _, needle := range []string{"1 SMS = 2.00 saldo = 11.11 CUP", "5.56 CUP", "11.11 CUP"} {
+		t.Logf("rendered contains %q: %v", needle, strings.Contains(body, needle))
+	}
+
+	// Simulate browser saving the form exactly as rendered.
+	form := url.Values{
+		"_csrf":                        {env.csrf},
+		"sending_enabled":              {"on"},
+		"allowed_prefixes":             {s.AllowedPrefixes},
+		"timezone":                     {s.Timezone},
+		"allow_cross_app_fallback":     {"on"},
+		"otp_ttl_seconds":              {fmt.Sprint(s.OTPTTLSeconds)},
+		"otp_code_digits":              {fmt.Sprint(s.OTPCodeDigits)},
+		"otp_max_attempts":             {fmt.Sprint(s.OTPMaxAttempts)},
+		"resend_cooldown_seconds":      {fmt.Sprint(s.ResendCooldownSeconds)},
+		"max_otp_per_recipient_per_day": {fmt.Sprint(s.MaxOTPPerRecipientPerDay)},
+		"global_daily_sms_limit":       {fmt.Sprint(s.GlobalDailySMSLimit)},
+		"global_daily_budget_cup":      {m3[1]},
+		"sms_price_saldo":              {m2[1]},
+		"saldo_price_cup":              {m[1]},
+	}
+	status, _, finalURL := env.postForm("/settings", form, false)
+	t.Logf("save status=%d url=%s", status, finalURL)
+	after, _ := env.st.GetSettings(ctx)
+	t.Logf("after save: SMSPriceSaldo=%.4f SaldoPriceCUP=%.4f GlobalDailyBudgetCUP=%.4f EstimatedSMSCost=%.4f",
+		after.SMSPriceSaldo, after.SaldoPriceCUP, after.GlobalDailyBudgetCUP, store.EstimatedSMSCost(after))
+	if after.SaldoPriceCUP == 5.56 {
+		t.Logf("CONFIRMED: rate changed 5.5556 -> 5.56 on unrelated settings save")
+	}
+}
+
+func TestProbeAppBudgetAndSimOverrideRounding(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, _, err := env.st.CreateApp(ctx, "Probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.DailyBudgetCUP = 10.1234
+	app.DailySMSLimit = 5
+	if _, err := env.st.UpdateApp(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	_, body := env.get(fmt.Sprintf("/apps/%d", app.ID))
+	re := regexp.MustCompile(`name="daily_budget_cup" type="text" inputmode="decimal" value="([^"]+)"`)
+	t.Logf("app budget input=%q (stored %.4f)", re.FindStringSubmatch(body)[1], app.DailyBudgetCUP)
+
+	dev, err := env.st.CreateDevice(ctx, "ProbePhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.SetDeviceStatus(ctx, dev.ID, "active"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.ApplyTelemetry(ctx, dev.ID, store.Telemetry{Sims: []store.SimReport{{Slot: 0, Present: true, Carrier: "ETECSA", SignalLevel: 4}}}); err != nil {
+		t.Fatal(err)
+	}
+	sims, _ := env.st.ListSimsByDevice(ctx, dev.ID)
+	ov := 5.5556
+	if _, err := env.st.UpdateSim(ctx, sims[0].ID, store.SimUpdate{
+		PhoneNumber: "+5355551234", IsActive: true, DailyLimit: 30, MinIntervalSeconds: 2, SMSCostSaldoOverride: &ov,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, dbody := env.get(fmt.Sprintf("/devices/%d", dev.ID))
+	re2 := regexp.MustCompile(`name="sms_cost_saldo_override" type="text" inputmode="decimal" value="([^"]+)"`)
+	t.Logf("sim override input=%q (stored %.4f)", re2.FindStringSubmatch(dbody)[1], ov)
+}
+
+func TestProbeTemplateBreaksAfterTTLChange(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, key, err := env.st.CreateApp(ctx, "ProbeTpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("a", 153) + "{code}{minutes}"
+	if err := func() error {
+		_, err := env.st.CreateTemplate(ctx, app.ID, "login", "Login", body)
+		return err
+	}(); err != nil {
+		t.Fatalf("template should be accepted at creation: %v", err)
+	}
+	t.Logf("template saved OK (rendered sample len=160 with 6-digit code + minutes=5)")
+	code, resp := env.apiSend(key, "probe-ttl-1", "+5355551234", "login")
+	t.Logf("send before TTL change: HTTP %d body=%v", code, resp)
+
+	ttl := 600
+	app.OTPTTLSeconds = &ttl
+	if _, err := env.st.UpdateApp(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	code, resp = env.apiSend(key, "probe-ttl-2", "+5355551234", "login")
+	t.Logf("send after app TTL=600 (minutes 10): HTTP %d body=%v", code, resp)
+	if code == 500 && resp["error"] == "template_invalid" {
+		t.Logf("CONFIRMED: saved template becomes invalid after app TTL override; send returns 500 template_invalid")
+	}
+}
+
+func TestProbeTemplateDigitsBoundary(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, key, err := env.st.CreateApp(ctx, "ProbeTplDigits2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("a", 153) + "{code}{minutes}"
+	if _, err := env.st.CreateTemplate(ctx, app.ID, "login", "Login", body); err != nil {
+		t.Fatalf("template accepted at 6 digits? err=%v", err)
+	}
+	t.Logf("template with 153 literal chars + code + minutes accepted with 6 digits (153+6+1=160)")
+	s, _ := env.st.GetSettings(ctx)
+	s.OTPCodeDigits = 8
+	if _, err := env.st.UpdateSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	code, resp := env.apiSend(key, "probe-dig-2", "+5355551234", "login")
+	t.Logf("send after OTPCodeDigits 6->8: HTTP %d body=%v", code, resp)
+	if code == 500 && resp["error"] == "template_invalid" {
+		t.Logf("CONFIRMED: saved template becomes invalid after OTPCodeDigits change")
+	}
+}
+
+func TestProbeNonPRGRotateAndCreate(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	before, _ := env.st.ListApps(ctx)
+	st, body, finalURL := env.postForm("/apps", url.Values{"name": {"ProbeApp"}}, true)
+	t.Logf("POST /apps -> status=%d finalURL=%s", st, finalURL)
+	key1 := mustMatch(t, `id="api-key-value" class="mono">([^<]+)<`, body)
+	apps, _ := env.st.ListApps(ctx)
+	t.Logf("apps before=%d after first POST=%d", len(before), len(apps))
+	if len(apps) != len(before)+1 {
+		t.Fatalf("expected one app created")
+	}
+	// Same POST again (what a browser refresh does).
+	st, body, _ = env.postForm("/apps", url.Values{"name": {"ProbeApp"}}, true)
+	key2 := mustMatch(t, `id="api-key-value" class="mono">([^<]+)<`, body)
+	apps2, _ := env.st.ListApps(ctx)
+	t.Logf("after repeating POST (refresh): apps=%d keyChanged=%v", len(apps2), key1 != key2)
+	if len(apps2) == len(apps)+1 {
+		t.Logf("CONFIRMED: repeating POST /apps creates a duplicate app (no unique name constraint)")
+	}
+
+	appID := apps[0].ID
+	st, body, _ = env.postForm(fmt.Sprintf("/apps/%d/rotate-key", appID), url.Values{}, true)
+	k1 := mustMatch(t, `id="api-key-value" class="mono">([^<]+)<`, body)
+	t.Logf("POST rotate-key -> status=%d url=%s key1 prefix=%s", st, "/apps/x/rotate-key", k1[:10])
+	// k1 must work right now
+	req, _ := http.NewRequest("GET", env.ts.URL+"/v1/otp/requests/otp_missing", nil)
+	req.Header.Set("X-API-Key", k1)
+	resp, raw := env.do(req)
+	t.Logf("using rotated key k1 immediately: HTTP %d body=%s", resp.StatusCode, snippet(raw))
+	// Refresh rotates again.
+	st, body, _ = env.postForm(fmt.Sprintf("/apps/%d/rotate-key", appID), url.Values{}, true)
+	k2 := mustMatch(t, `id="api-key-value" class="mono">([^<]+)<`, body)
+	t.Logf("repeating rotate-key (refresh): status=%d keyChanged=%v", st, k1 != k2)
+	req, _ = http.NewRequest("GET", env.ts.URL+"/v1/otp/requests/otp_missing", nil)
+	req.Header.Set("X-API-Key", k1)
+	resp, raw = env.do(req)
+	t.Logf("using previously shown key k1 after refresh: HTTP %d body=%s", resp.StatusCode, snippet(raw))
+	if resp.StatusCode == 401 {
+		t.Logf("CONFIRMED: refresh re-executes POST and invalidates the API key just shown")
+	}
+}
+
+func TestProbeLogsInvertedDates(t *testing.T) {
+	env := newTestEnv(t)
+	_, body := env.get("/logs?from=2026-12-31&to=2026-12-20")
+	reFrom := regexp.MustCompile(`id="f-from" name="from" type="date" value="([^"]*)"`)
+	reTo := regexp.MustCompile(`id="f-to" name="to" type="date" value="([^"]*)"`)
+	t.Logf("form from=%q to=%q", reFrom.FindStringSubmatch(body)[1], reTo.FindStringSubmatch(body)[1])
+	t.Logf("warning shown: %v", strings.Contains(body, "La fecha desde no puede ser posterior a la fecha hasta."))
+	req, _ := http.NewRequest("GET", env.ts.URL+"/logs?from=2026-12-31&to=2026-12-20", nil)
+	_ = req
+	settings, _ := env.st.GetSettings(context.Background())
+	r, _ := http.NewRequest("GET", "/logs?from=2026-12-31&to=2026-12-20", nil)
+	f, warn := parseLogFilters(r, settings)
+	t.Logf("parseLogFilters: From=%s To=%s FromMs=%d ToMs=%d warn=%q (FromMs<ToMs=%v)", f.From, f.To, f.FromMs, f.ToMs, warn, f.FromMs < f.ToMs)
+}
+
+func TestProbeLogsOutOfRangePage(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	apps, _ := env.st.ListApps(ctx)
+	app, _, err := env.st.CreateApp(ctx, "LogApp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = apps
+	now := time.Now().UnixMilli()
+	for i := 0; i < 30; i++ {
+		o := &store.OTPRequest{
+			ID: fmt.Sprintf("otp_probe_%02d", i), AppID: app.ID, Phone: "+5355551234", Purpose: "login",
+			IdempotencyKey: fmt.Sprintf("probe-log-%d", i), RequestHash: "h", CodeDigits: 6, CodeHash: "x",
+			MaxAttempts: 5, Status: "pending", ExpiresAt: now + 300000,
+		}
+		j := &store.SMSJob{ID: fmt.Sprintf("job_probe_%02d", i), OTPRequestID: o.ID, AppID: app.ID, Recipient: o.Phone, Status: "queued"}
+		if err := env.st.InsertOTPAndJob(ctx, o, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, body := env.get("/logs?page=99")
+	for _, needle := range []string{"página 99 de 2", "No hay registros con estos filtros", "30 solicitudes"} {
+		t.Logf("contains %q: %v", needle, strings.Contains(body, needle))
+	}
+}
+
+func TestProbeAppDeleteConflictMessage(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, _, _ := env.st.CreateApp(ctx, "DeleteMe")
+	now := time.Now().UnixMilli()
+	o := &store.OTPRequest{
+		ID: "otp_del_1", AppID: app.ID, Phone: "+5355551234", Purpose: "login",
+		IdempotencyKey: "del-1", RequestHash: "h", CodeDigits: 6, CodeHash: "x",
+		MaxAttempts: 5, Status: "pending", ExpiresAt: now + 300000,
+	}
+	j := &store.SMSJob{ID: "job_del_1", OTPRequestID: o.ID, AppID: app.ID, Recipient: o.Phone, Status: "queued"}
+	if err := env.st.InsertOTPAndJob(ctx, o, j); err != nil {
+		t.Fatal(err)
+	}
+	st, body, finalURL := env.postForm(fmt.Sprintf("/apps/%d/delete", app.ID), url.Values{}, true)
+	t.Logf("delete with history: status=%d finalURL=%s", st, finalURL)
+	t.Logf("toast contains 'conflict:': %v", strings.Contains(body, "conflict:"))
+	if m := regexp.MustCompile(`toast-err[^>]*>.*?<span>([^<]+)</span>`).FindStringSubmatch(body); len(m) == 2 {
+		t.Logf("user-visible error toast=%q", m[1])
+	}
+}
+
+func TestProbeSessionExpiredPartial(t *testing.T) {
+	env := newTestEnv(t)
+	noRedirect := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := noRedirect.Get(env.ts.URL + "/partials/overview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	t.Logf("GET /partials/overview unauthenticated: status=%d Location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	resp2, err := http.Get(env.ts.URL + "/partials/overview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 200)
+	n, _ := resp2.Body.Read(buf)
+	resp2.Body.Close()
+	t.Logf("following redirect: final status=%d first bytes=%q", resp2.StatusCode, strings.Join(strings.Fields(string(buf[:n])), " "))
+}
+
+func TestProbeOverviewActiveSims(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	dev, _ := env.st.CreateDevice(ctx, "PausedPhone")
+	if _, err := env.st.SetDeviceStatus(ctx, dev.ID, "active"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.ApplyTelemetry(ctx, dev.ID, store.Telemetry{Sims: []store.SimReport{{Slot: 0, Present: false, SignalLevel: 0}}}); err != nil {
+		t.Fatal(err)
+	}
+	sims, _ := env.st.ListSimsByDevice(ctx, dev.ID)
+	if _, err := env.st.UpdateSim(ctx, sims[0].ID, store.SimUpdate{
+		PhoneNumber: "+5355551234", IsActive: true, DailyLimit: 30, MinIntervalSeconds: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.SetDeviceStatus(ctx, dev.ID, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	// Also mark SIM absent (no signal) as it was never present.
+	_, body := env.get("/")
+	// Capture the status value rendered after "SIM listas".
+	re := regexp.MustCompile(`(?s)SIM listas.*?<span class="status-val">(\d+)`)
+	m := re.FindStringSubmatch(body)
+	val := ""
+	if len(m) == 2 {
+		val = m[1]
+	}
+	t.Logf("device=paused, sim present=false, sim active=true -> overview 'SIM listas' value=%q", val)
+	t.Logf("hero shows 'SIM activas': %v", strings.Contains(body, "SIM activas"))
+	re2 := regexp.MustCompile(`(?s)<strong>Configura una SIM</strong>`)
+	_ = re2
+}
+
+func TestProbeLogsUnknownAppAndPlain404(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, _, _ := env.st.CreateApp(ctx, "KnownApp")
+	now := time.Now().UnixMilli()
+	for i := 0; i < 2; i++ {
+		o := &store.OTPRequest{
+			ID: fmt.Sprintf("otp_uk_%d", i), AppID: app.ID, Phone: "+5355551234", Purpose: "login",
+			IdempotencyKey: fmt.Sprintf("uk-%d", i), RequestHash: "h", CodeDigits: 6, CodeHash: "x",
+			MaxAttempts: 5, Status: "pending", ExpiresAt: now + 300000,
+		}
+		j := &store.SMSJob{ID: fmt.Sprintf("job_uk_%d", i), OTPRequestID: o.ID, AppID: app.ID, Recipient: o.Phone, Status: "queued"}
+		if err := env.st.InsertOTPAndJob(ctx, o, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, body := env.get("/logs?app=9999")
+	t.Logf("logs?app=9999: contains '0 solicitudes'=%v; option 'Todas' selected=%v",
+		strings.Contains(body, "0 solicitudes"), strings.Contains(body, `<option value="">Todas</option>`))
+	reSel := regexp.MustCompile(`<select id="f-app" name="app">(.*?)</select>`)
+	sel := reSel.FindStringSubmatch(body)
+	if len(sel) == 2 {
+		t.Logf("f-app select html snippet: %s", strings.Join(strings.Fields(sel[1]), " "))
+	}
+	st, pbody := env.get("/logs/otp_does_not_exist")
+	t.Logf("GET /logs/otp_does_not_exist: status=%d body=%q", st, snippet(pbody))
+	st, pbody = env.get("/devices/9999")
+	t.Logf("GET /devices/9999: status=%d body=%q", st, snippet(pbody))
+	st, pbody = env.get("/no-such-page")
+	t.Logf("GET /no-such-page: status=%d styled404=%v", st, strings.Contains(pbody, "Esta página no existe"))
+}
+
+func TestProbeMetricsUnknownAppAndRate(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	_, body := env.get("/metrics?app=9999")
+	t.Logf("metrics?app=9999 contains 'Todas las apps' subtitle: %v", strings.Contains(body, "Todas las apps"))
+	t.Logf("metrics?app=9999 contains 'Solo ': %v", strings.Contains(body, "Solo "))
+
+	// Seed 5 requests: 3 verified+sent+delivered, 2 failed dispatch, today.
+	app, _, _ := env.st.CreateApp(ctx, "MetricApp")
+	dev, _ := env.st.CreateDevice(ctx, "MetricPhone")
+	_ = env.st.ApplyTelemetry(ctx, dev.ID, store.Telemetry{Sims: []store.SimReport{{Slot: 0, Present: true, SignalLevel: 4}}})
+	sims, _ := env.st.ListSimsByDevice(ctx, dev.ID)
+	simID := sims[0].ID
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	// reset cooldown etc not needed for direct inserts
+	for i := 0; i < 5; i++ {
+		status := "verified"
+		otpID := fmt.Sprintf("otp_metric_%d", i)
+		o := &store.OTPRequest{
+			ID: otpID, AppID: app.ID, Phone: fmt.Sprintf("+53555512%02d", i), Purpose: "login",
+			IdempotencyKey: fmt.Sprintf("metric-%d", i), RequestHash: "h", CodeDigits: 6, CodeHash: "x",
+			MaxAttempts: 5, Status: "pending", ExpiresAt: nowMs + 300000, CreatedAt: nowMs - 1000,
+		}
+		j := &store.SMSJob{ID: fmt.Sprintf("job_metric_%d", i), OTPRequestID: otpID, AppID: app.ID, Recipient: o.Phone, Status: "queued"}
+		if i >= 3 {
+			o.Status = "failed"
+		} else {
+			o.Status = "verified"
+		}
+		if err := env.st.InsertOTPAndJob(ctx, o, j); err != nil {
+			t.Fatal(err)
+		}
+		if i < 3 {
+			if _, err := env.st.MarkJobSent(ctx, j.ID, simID, dev.ID, false, 2, 11.11, nowMs); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.st.MarkJobDelivered(ctx, j.ID, nowMs); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := env.st.MarkJobFailedDispatch(ctx, j.ID, "no_device", nowMs); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = status
+	}
+	// Metrics start-of-day window for server's timezone.
+	s, _ := env.st.GetSettings(ctx)
+	start, end := s.DayBounds(time.Now())
+	m, err := env.st.Metrics(ctx, start, end, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("Metrics: Requests=%d Verified=%d Sent=%d Delivered=%d DispatchFailed=%d Unconfirmed=%d CostCUP=%.2f (verify rate=%.1f%%, sent/req=%.1f%%)",
+		m.Requests, m.Verified, m.Sent, m.Delivered, m.DispatchFailed, m.Unconfirmed, m.CostCUP,
+		float64(m.Verified)*100/float64(m.Requests), float64(m.Sent)*100/float64(m.Requests))
+	_, page := env.get(fmt.Sprintf("/metrics?app=%d", app.ID))
+	for _, needle := range []string{"tasa 60 %", "3 de 5", "3 verificadas"} {
+		t.Logf("metrics page contains %q: %v", needle, strings.Contains(page, needle))
+	}
+}

@@ -1,0 +1,11 @@
+package web
+
+import (
+	"time"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/store"
+)
+
+func timeFromMs(ms int64, s store.Settings) string {
+	return time.UnixMilli(ms).In(s.Location()).Format("2006-01-02T15:04:05-07:00")
+}

@@ -1,0 +1,80 @@
+﻿=== RUN   TestProbeSettingsDigitsChangeBreaksExistingTemplate
+    probe_audit_template_test.go:26: PROBE after raising digits to 8: template_invalid: la plantilla no produce un SMS v├ílido: el SMS ocupa 161 caracteres y el m├íximo es 160 (1 segmento)
+--- PASS: TestProbeSettingsDigitsChangeBreaksExistingTemplate (0.03s)
+=== RUN   TestProbeFailedDispatchConsumesCooldown
+    probe_audit_test.go:16: PROBE second send after failed dispatch: cooldown: espera 60 s antes de reenviar a este n├║mero
+--- PASS: TestProbeFailedDispatchConsumesCooldown (0.03s)
+=== RUN   TestProbeFailedDispatchConsumesRecipientDailyLimit
+    probe_audit_test.go:38: PROBE third send after two 503 failures: recipient_daily_limit: el destinatario alcanz├│ el m├íximo de OTP por hoy
+--- PASS: TestProbeFailedDispatchConsumesRecipientDailyLimit (0.03s)
+=== RUN   TestProbeIdempotencyStuckAfterNoDevice
+    probe_audit_test.go:54: PROBE first call: no_device: no hay tel├⌐fonos disponibles para enviar
+    probe_audit_test.go:57: PROBE replay after pool recovered: no_device: no hay tel├⌐fonos disponibles para enviar (message="no hay tel├⌐fonos disponibles para enviar", calls=1)
+    probe_audit_test.go:62: PROBE new key after recovery: res={RequestID:otp_c4019ced484caeccc3ba9679 Status:sent ExpiresInSeconds:300 Replay:false} err=<nil> calls=2
+--- PASS: TestProbeIdempotencyStuckAfterNoDevice (0.02s)
+=== RUN   TestProbeVerifyRateIncludesFailedDispatch
+    probe_audit_test.go:95: PROBE metrics: requests=2 verified=1 sent=1 delivered=0 dispatch_failed=1 verify_rate=0.500
+--- PASS: TestProbeVerifyRateIncludesFailedDispatch (0.03s)
+PASS
+ok  	github.com/Rolandoepdw/open_cuotp/internal/service	0.182s
+=== RUN   TestProbeExpireStaleWhileCommittedOrStarted
+=== RUN   TestProbeExpireStaleWhileCommittedOrStarted/accepted
+    probe_audit_test.go:66: PROBE stage=accepted after ExpireStale: job.status=failed stage=dispatch code=expired attempt.status=failed code=expired late MarkJobSent changed=false late MarkAttemptSent changed=false
+=== RUN   TestProbeExpireStaleWhileCommittedOrStarted/committed
+    probe_audit_test.go:66: PROBE stage=committed after ExpireStale: job.status=failed stage=dispatch code=expired attempt.status=failed code=expired late MarkJobSent changed=false late MarkAttemptSent changed=false
+=== RUN   TestProbeExpireStaleWhileCommittedOrStarted/started
+    probe_audit_test.go:66: PROBE stage=started after ExpireStale: job.status=failed stage=dispatch code=expired attempt.status=failed code=expired late MarkJobSent changed=false late MarkAttemptSent changed=false
+--- PASS: TestProbeExpireStaleWhileCommittedOrStarted (0.09s)
+    --- PASS: TestProbeExpireStaleWhileCommittedOrStarted/accepted (0.03s)
+    --- PASS: TestProbeExpireStaleWhileCommittedOrStarted/committed (0.03s)
+    --- PASS: TestProbeExpireStaleWhileCommittedOrStarted/started (0.03s)
+=== RUN   TestProbeDayBoundsDST
+    probe_audit_test.go:122: PROBE DayBounds 2026-03-07: start=2026-03-07T00:00:00-05:00 end=2026-03-07T23:00:00-05:00 hours=23.0
+    probe_audit_test.go:122: PROBE DayBounds 2026-03-08: start=2026-03-07T23:00:00-05:00 end=2026-03-08T23:00:00-04:00 hours=23.0
+    probe_audit_test.go:122: PROBE DayBounds 2026-11-01: start=2026-11-01T00:00:00-04:00 end=2026-11-02T00:00:00-05:00 hours=25.0
+--- PASS: TestProbeDayBoundsDST (0.00s)
+PASS
+ok  	github.com/Rolandoepdw/open_cuotp/internal/store	0.129s
+=== RUN   TestProbeAmbiguousJobReleasesSimReservationAndBreaksDailyLimit
+2026/12/31 14:00:18 INFO worker connected device_id=1 name=Titular
+    probe_audit_reservation_test.go:42: PROBE after ambiguous job1: job1.status=queued attempts_open? sim=1
+    probe_audit_reservation_test.go:74: PROBE daily_limit=1 sim usage after both sent: sent=2 (limit 1) job1=sent job2=sent
+2026/12/31 14:00:18 INFO worker disconnected device_id=1
+--- PASS: TestProbeAmbiguousJobReleasesSimReservationAndBreaksDailyLimit (0.17s)
+=== RUN   TestProbePostCommitJobFailedFailsOver
+2026/12/31 14:00:18 INFO worker connected device_id=1 name=Titular
+2026/12/31 14:00:18 INFO worker connected device_id=2 name=Pool
+    probe_audit_test.go:40: PROBE post-commit job_failed outcome={Status:sent FailureCode:} job.sim=3 job.status=sent attempts=2
+    probe_audit_test.go:42: PROBE attempt no=1 sim=1 status=failed err=sent_result_1
+    probe_audit_test.go:42: PROBE attempt no=2 sim=3 status=sent err=
+2026/12/31 14:00:18 INFO worker disconnected device_id=2
+2026/12/31 14:00:18 INFO worker disconnected device_id=1
+--- PASS: TestProbePostCommitJobFailedFailsOver (0.04s)
+PASS
+ok  	github.com/Rolandoepdw/open_cuotp/internal/pool	0.243s
+=== RUN   TestProbeLogFiltersInvertedDatesNotReflected
+    probe_audit_filters_test.go:15: PROBE inverted log dates: f.From=2026-12-31 f.To=2026-12-01 warn="La fecha desde no puede ser posterior a la fecha hasta." FromMs(date)=2026-12-01T00:00:00-05:00 ToMs(date)=2026-12-31T23:59:59-05:00
+--- PASS: TestProbeLogFiltersInvertedDatesNotReflected (0.00s)
+=== RUN   TestProbeMetricsRangeDSTOffByOne
+    probe_audit_filters_test.go:27: PROBE metrics 2026-03-01..2026-06-01 (93 calendar days): adjusted from=2026-03-01 warn=""
+    probe_audit_filters_test.go:30: PROBE metrics 2026-03-01..2026-05-31 (92 calendar days): adjusted from=2026-03-01 warn=""
+--- PASS: TestProbeMetricsRangeDSTOffByOne (0.00s)
+=== RUN   TestProbeSettingsFormTruncatesMoneyPrecision
+2026/12/31 14:00:18 INFO http method=POST path=/login status=303 ms=78
+2026/12/31 14:00:18 INFO http method=GET path=/ status=200 ms=1
+2026/12/31 14:00:18 INFO http method=GET path=/settings status=200 ms=0
+    probe_audit_test.go:42: PROBE stored saldo_price_cup=5.5556 rendered input value="5.56"; stored sms_price_saldo=2 rendered value="2.00"
+2026/12/31 14:00:18 INFO http method=POST path=/settings status=303 ms=1
+2026/12/31 14:00:18 INFO http method=GET path=/settings status=200 ms=0
+    probe_audit_test.go:70: PROBE after saving form: saldo_price_cup=5.56 (was 5.5556) cost_per_sms=11.12
+--- PASS: TestProbeSettingsFormTruncatesMoneyPrecision (0.19s)
+=== RUN   TestProbeAppAndSimMoneyInputsTruncatePrecision
+2026/12/31 14:00:19 INFO http method=POST path=/login status=303 ms=74
+2026/12/31 14:00:19 INFO http method=GET path=/ status=200 ms=2
+2026/12/31 14:00:19 INFO http method=GET path=/apps/1 status=200 ms=1
+    probe_audit_test.go:89: PROBE app daily_budget_cup stored=11.1112 rendered="11.11"
+2026/12/31 14:00:19 INFO http method=GET path=/devices/1 status=200 ms=1
+    probe_audit_test.go:109: PROBE sim id=1 sms_cost_saldo_override stored=5.5556 rendered="5.56"
+--- PASS: TestProbeAppAndSimMoneyInputsTruncatePrecision (0.19s)
+PASS
+ok  	github.com/Rolandoepdw/open_cuotp/web	0.417s

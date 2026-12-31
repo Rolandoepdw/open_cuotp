@@ -173,6 +173,16 @@
 - [x] Brief de auditoría autocontenido para sesión nueva sin contexto en
       `docs/egm/audit-brief.md` (estado real, restricciones de dispositivos, focos
       priorizados, prohibiciones y entregable esperado).
+- [x] **Auditoría externa 2026-12-31 evaluada como juez y resuelta** (`docs/audits/2026-12-31/JUDGE-RESOLUTION.md`):
+      33/33 hallazgos admitidos (2 P1, 12 P2, 19 P3; 0 rechazados). Correcciones en
+      commits `5f85f12` (core/store/service/pool), `e4ff82b` (web/dashboard),
+      `9b77b43` (worker v1.0.3) y documentación. Decisiones de producto: key terminal
+      tras fallo pre-envío con aviso explícito de usar nueva key; sin failover tras
+      commit; retención automática `RETENTION_DAYS=90`; tasa de verificación
+      `verificados/enviados` con fila de fallidos de despacho y desglose «Por teléfono».
+      Backend/web redesplegado en Railway (`SUCCESS`, `online_devices: 2`, assets
+      `v=20261231d`); APK v1.0.3 compilado (no instalado: sin dispositivos ADB al
+      cierre).
 
 ## Riesgos y supuestos abiertos
 
@@ -184,11 +194,14 @@
   (foreground) y `/healthz` volvió a `online_devices: 2` en ~50 s. Requiere activar
   Autostart en Seguridad (el `cmd appops set ... 10008 allow` aislado se revirtió en
   el siguiente arranque de MIUI 12.5; el toggle de Seguridad persistió).
-- `[VERIFIED]` Redmi 15 (HyperOS/Android 16): v1.0.2 y «Background autostart»
+- `[⚠️]` Redmi 15 (HyperOS/Android 16): v1.0.2 y «Background autostart»
   activados; el usuario reinició el equipo y el worker arrancó solo antes del primer
   desbloqueo (ver arriba). La actualización del APK por ADB (`MY_PACKAGE_REPLACED`)
   sigue necesitando abrir la app manualmente tras `adb install -r`; no se observó
-  auto-arranque por esa vía.
+  auto-arranque por esa vía. **v1.0.3 (watchdog de handshake, authRejected persistido,
+  replay de los 500 más recientes, etc.) está compilada en
+  `android/app/build/outputs/apk/release/app-release.apk` pero no instalada aún**:
+  al cierre de la resolución de auditoría no había equipos conectados por ADB.
 - `[⚠️]` Redmi 8 es un equipo viejo que se reinicia solo de vez en cuando y tiene PIN
   de teléfono y PIN de SIM. Tras un reinicio espontáneo el worker puede reconectar por
   WiFi/arranque directo, pero la SIM queda PIN-locked y no podrá enviar SMS hasta
@@ -225,6 +238,10 @@
 | Worker multi-versión | Redmi 15 v1.0.2 / versionCode 3; Redmi 8 v1.0.1 / versionCode 2; pairing migrado sin re-emparejar |
 | Safe area Android 16 | Capturas `docs/egm/evidence/redmi15-safe-area-{before,after}.png`; IME incluido en el listener |
 | Brief de auditoría | `docs/egm/audit-brief.md` |
+| Auditoría 2026-12-31 | `docs/audits/2026-12-31/JUDGE-RESOLUTION.md`: 33/33 admitidos y resueltos; 3 commits de código + docs |
+| Post-auditoría Go | `go test -count=1 ./...` (otp, pool, service, store, web) `ok`; `go vet ./...` limpio |
+| Post-auditoría Android | v1.0.3 / versionCode 4; `assembleDebug assembleRelease` `BUILD SUCCESSFUL`; simulación JobStore/Wire `ALL ASSERTIONS PASSED` |
+| Post-auditoría producción | Redeploy Railway `SUCCESS`; assets `?v=20261231d`; `/healthz` `online_devices: 2`; métricas con «Fallidos al envío» y «Por teléfono»; Ajustes muestra `5.5556` |
 | Arranque directo | Redmi 8 reiniciado 09:20:33; worker online 09:21:23 con pantalla bloqueada y servicio foreground |
 | Reconciliación entrega | `otp_23ae9856e32dff51d8589a4c` pasó de `sent` a `delivered` tras redeploy/replay; 3/3 entregados (100 %) |
 | Persistencia tras redeploy | Workers reconectaron solos, emparejamiento conservado en volumen |

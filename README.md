@@ -51,8 +51,12 @@ Diseño técnico completo: [`docs/design/opencuotp-v1.md`](docs/design/opencuotp
 3. **Handshake sin duplicados** — `job_offer` → worker persiste y responde
    `job_accept`/`job_reject` → `job_commit` → `job_started` → `SmsManager` →
    `job_sent`/`job_failed` → más tarde `job_delivered`/`job_delivery_failed`.
-   Solo se reasigna **antes** de que el commit haya sido encolado; después es ambiguo y
-   no se reenvía. El worker reintenta y reconcilia por `attempt_id` al reconectar.
+   Solo se reasigna **antes** de que el commit haya sido encolado (`job_offer`/`accept`
+   rechazado o expirado, o `job_commit` no encolado). Una vez encolado el commit no hay
+   failover: un `job_failed` posterior falla la solicitud de forma terminal y un
+   timeout/desconexión queda ambiguo (`202 pending`, reserva de SIM retenida) hasta que
+   llegue un `job_sent`/`job_failed` tardío o expire tras una ventana de gracia. El
+   worker reconcilia por `attempt_id` al reconectar.
 4. **Verificar** — `POST /v1/otp/verify` con `request_id` + código: comparación en tiempo
    constante, máximo de intentos, un solo uso, expiración y bloqueo. `verified` pertenece
    a la solicitud OTP, nunca al estado del SMS.
@@ -70,14 +74,17 @@ Los SMS se pagan con **saldo** y el saldo se compra con **CUP**:
 - `costo_cup = redondear(precio_sms_saldo × valor_saldo_cup, 4)`.
 - Al confirmarse `SENT`, cada job guarda una **foto** de `cost_saldo` y `cost_cup`. Los
   cambios de tarifa no alteran el histórico.
-- El gasto del dashboard suma esas fotos por app, SIM y teléfono. El presupuesto diario
-  se comprueba con el costo global estimado (conservador).
+- El gasto del dashboard suma esas fotos por app, SIM y teléfono (desglose «Por
+  teléfono» en Métricas). El presupuesto diario reserva usando el **mayor costo efectivo
+  entre las SIM elegibles** para esa app (activas, presentes, con número, cupo y ruta
+  permitida); las SIM inactivas, ausentes, pausadas/revocadas o de otra app sin fallback
+  no bloquean el presupuesto.
 
 ### Límites configurables desde el dashboard
 
 | Nivel | Ajustes |
 |---|---|
-| Global | Interruptor de envío; prefijos permitidos; timezone; TTL OTP (30–3600 s); dígitos (4–8); intentos (1–20); cooldown por destinatario; máximo OTP/destinatario/día; tope diario global de SMS; presupuesto diario global CUP; precio SMS en saldo; valor del saldo en CUP; fallback entre apps. |
+| Global | Interruptor de envío; prefijos permitidos; timezone; TTL OTP (60–3600 s, múltiplo de 60); dígitos (4–8); intentos (1–20); cooldown por destinatario; máximo OTP/destinatario/día; tope diario global de SMS; presupuesto diario global CUP; precio SMS en saldo; valor del saldo en CUP; fallback entre apps. |
 | App | Overrides de TTL e intentos (vacío = hereda); cuota diaria de SMS (0 = sin cuota); presupuesto diario CUP (0 = sin presupuesto); plantillas por `purpose`. |
 | SIM | Número; activa; límite diario de SMS; intervalo mínimo; overrides de costo (saldo y CUP); app titular (o pool). |
 | Dispositivo | Nombre; máximo de envíos concurrentes; pausar/reanudar; revocar; generar nuevo emparejamiento. |
@@ -107,12 +114,21 @@ Respuestas:
   `GET /v1/otp/requests/{id}`; no hagas otro envío con la misma key.
 - `429` `cooldown` (con `retry_after_seconds`), `recipient_daily_limit`,
   `app_daily_limit`, `app_budget_exceeded`, `global_daily_limit`, `global_budget_exceeded`.
-- `503 no_device` / `sending_disabled`; `502 send_failed` con `failure_code`;
+- `503 no_device` / `sending_disabled` y `502 send_failed` con `failure_code`;
   `409 idempotency_conflict`; `400` de validación (`invalid_phone`, `disallowed_prefix`,
   `unknown_purpose`, `invalid_purpose`, `invalid_idempotency_key`, `invalid_reference`).
+  Si el fallo ocurrió en despacho antes de enviar SMS, el mensaje pide usar una **nueva**
+  `Idempotency-Key`; ese fallo no consume cooldown ni cupo diario del destinatario.
 
 Repetir la misma `Idempotency-Key` con el mismo `phone`+`purpose` devuelve la misma
-solicitud y **nunca** envía otro SMS. Con otro `phone`/`purpose` responde `409`.
+solicitud y **nunca** envía otro SMS (el replay se evalúa antes de políticas mutables
+como `allowed_prefixes`). Con otro `phone`/`purpose` responde `409`. Una key cuyo job
+quedó `failed` antes de enviar es terminal: repetirla devuelve el mismo error con la
+indicación de usar una nueva key; las solicitudes enviadas/entregadas se reproducen con
+su `request_id`. La verificación se calcula sobre SMS enviados (`verified / sent`), no
+sobre solicitudes que fallaron en despacho; el embudo muestra «Fallidos al envío» aparte.
+La retención por defecto purga solicitudes terminales de más de `RETENTION_DAYS=90` días
+(configurable; 0 desactiva), conservando pendientes y jobs en cola.
 
 ### `POST /v1/otp/verify`
 
@@ -140,7 +156,7 @@ Formato de error: `{"error":"code","message":"texto", ...extras}`.
 ## Worker Android
 
 APK release firmado: `android/app/build/outputs/apk/release/app-release.apk`.
-Paquete: `com.opencuotp.worker` · `versionName 1.0.2` · `minSdk 26` · `targetSdk 36`.
+Paquete: `com.opencuotp.worker` · `versionName 1.0.3` · `minSdk 26` · `targetSdk 36`.
 
 Funcionamiento:
 
@@ -153,13 +169,18 @@ Funcionamiento:
   automático (MIUI) o Ajustes de la app → Inicio automático en segundo plano (HyperOS);
   sin eso MIUI bloquea el broadcast de arranque aunque el APK sea `directBootAware`.
 - WebSocket WSS con `Authorization: Bearer <device_token>`, heartbeat cada 15 s,
-  reconexión con backoff exponencial + jitter y reacción a cambios de red.
-- Cola local SQLite por `attempt_id`; recupera jobs `committed` tras morir el proceso y
-  limpia `sending` huérfanos; reenvía los estados terminales de las últimas 24 h en cada
-  reconexión.
+  reconexión con backoff exponencial + jitter, reacción a cambios de red y **watchdog de
+  handshake de 15 s** (un TCP/TLS/upgrade colgado no deja `connecting=true` para siempre).
+  Un 401/403 persistido desactiva el servicio y pide re-emparejar.
+- Cola local SQLite por `attempt_id`; recupera jobs `committed` al recibir `welcome`/
+  `config` (con la hora del servidor ya conocida; antes no decide expiraciones), deja los
+  `sending` viejos como ambiguos (no los convierte en `job_failed`; un SENT/DELIVERED
+  tardío aún los resuelve), reenvía los 500 terminales **más recientes** de las últimas
+  24 h en orden cronológico en cada reconexión y poda en cada heartbeat.
 - Envía con el `SmsManager` de la suscripción de la ranura indicada (`createForSubscriptionId`)
   y `PendingIntent` explícitos para `SENT` y `DELIVERED`. Clasifica éxito como
-  `RESULT_OK (-1)` o `0`; guarda el código crudo.
+  `RESULT_OK (-1)` o `0`; guarda el código crudo de SENT aunque el recibo `DELIVERED`
+  llegue primero (sin reemplazarlo por 0).
 - Teléfonos: HUD de estado, vinculación por QR (`journeyapps` ZXing) o URL+código,
   checklist de permisos, solicitud de batería sin restricciones y accesos directos a
   ajustes de la app (autostart Xiaomi), botón iniciar/detener servicio, desvincular y
@@ -220,6 +241,8 @@ go run ./cmd/opencuotp
 - Crear el primer admin: al arrancar sin admins, usa `ADMIN_USERNAME` (default `admin`)
   y `ADMIN_PASSWORD` (mínimo 8 caracteres). Si ya existe un admin, no se sobrescribe.
 - `PUBLIC_URL` se usa para el QR y `ws_url`; `COOKIE_SECURE=true` en HTTPS.
+- `RETENTION_DAYS` (por defecto `90`; `0` desactiva) purga solicitudes OTP terminales
+  antiguas junto con sus jobs/intentos; nunca borra pendientes ni jobs en cola.
 - `LOG_LEVEL=debug|info|warn|error`.
 
 ## Despliegue Railway

@@ -1,0 +1,107 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/otp"
+	"github.com/Rolandoepdw/open_cuotp/internal/store"
+	"github.com/gorilla/websocket"
+)
+
+// Probe: HTTP-level reproduction of a failed 503 no_device request poisoning
+// its Idempotency-Key and burning the recipient cooldown even after a healthy
+// worker is connected.
+func TestProbeHTTPNoDevicePoisonsKeyAndCooldown(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	settings, _ := env.st.GetSettings(ctx)
+	settings.ResendCooldownSeconds = 60
+	settings.MaxOTPPerRecipientPerDay = 1
+	if _, err := env.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	app, apiKey, err := env.st.CreateApp(ctx, "ProbeApp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.CreateTemplate(ctx, app.ID, "login", "Login", "KHouse: tu codigo es {code}. Vence en {minutes} min."); err != nil {
+		t.Fatal(err)
+	}
+
+	phone := "+5355557777"
+	st1, out1 := env.apiSend(apiKey, "key-1", phone, "login")
+	t.Logf("1) no device yet: HTTP %d %v", st1, out1)
+
+	// Bring a healthy paired worker online with one active titular SIM.
+	dev, err := env.st.CreateDevice(ctx, "Redmi Probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatted, _, hash := otp.GeneratePairingCode()
+	if err := env.st.SetPairingCode(ctx, dev.ID, hash, time.Now().Add(10*time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	plainTok := "probe-token-123"
+	if _, err := env.st.CompletePairing(ctx, formatted, otp.HashToken(plainTok), "Redmi", "15", "1.0.2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.ApplyTelemetry(ctx, dev.ID, store.Telemetry{Sims: []store.SimReport{{Slot: 0, Present: true, Carrier: "CUBACEL", SignalLevel: 4}}}); err != nil {
+		t.Fatal(err)
+	}
+	sims, _ := env.st.ListSimsByDevice(ctx, dev.ID)
+	if _, err := env.st.UpdateSim(ctx, sims[0].ID, store.SimUpdate{
+		PhoneNumber: "+5355550001", IsActive: true, DailyLimit: 20, MinIntervalSeconds: 0, TitularAppID: &app.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wsBase := "ws" + strings.TrimPrefix(env.ts.URL, "http")
+	hdr := http.Header{"Authorization": {"Bearer " + plainTok}}
+	conn, _, err := websocket.DefaultDialer.Dial(wsBase+"/ws/worker", hdr)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	worker := &wsWorker{t: t, conn: conn}
+	if msg := worker.read(2 * time.Second); msg["type"] != "welcome" {
+		t.Fatalf("welcome=%v", msg)
+	}
+	worker.send(map[string]any{"type": "hello", "app_version": "1.0.2", "android_version": "15", "model": "Redmi",
+		"sims": []any{map[string]any{"slot": 0, "present": true, "carrier": "CUBACEL", "signal_level": 4}}})
+	if msg := worker.read(2 * time.Second); msg["type"] != "config" {
+		t.Fatalf("config=%v", msg)
+	}
+
+	st2, out2 := env.apiSend(apiKey, "key-1", phone, "login")
+	t.Logf("2) same key with healthy worker online: HTTP %d %v", st2, out2)
+	if msg, err := func() (map[string]any, error) {
+		_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			return nil, err
+		}
+		_ = data
+		return nil, fmt.Errorf("unexpected worker frame")
+	}(); err == nil || msg != nil {
+		t.Fatalf("healthy worker unexpectedly received an offer: %v", msg)
+	}
+
+	// New key, same phone right after the failed request.
+	st3, out3 := env.apiSend(apiKey, "key-2", phone, "login")
+	t.Logf("3) new key, retry immediately: HTTP %d %v", st3, out3)
+
+	if st1 != http.StatusServiceUnavailable || out1["error"] != "no_device" {
+		t.Fatalf("first send: %d %v", st1, out1)
+	}
+	if st2 != http.StatusServiceUnavailable || out2["error"] != "no_device" {
+		t.Fatalf("replay should stay no_device: %d %v", st2, out2)
+	}
+	if st3 != http.StatusTooManyRequests || out3["error"] != "cooldown" {
+		t.Fatalf("new-key retry should be blocked by cooldown: %d %v", st3, out3)
+	}
+}

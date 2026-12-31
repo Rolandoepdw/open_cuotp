@@ -1,0 +1,61 @@
+package pool
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+// Probe 1b (instrumented temp copy): widen the existing window in routeWaiter
+// between releasing waitersMu and sending to w.ch. A concurrent removeWaiter +
+// drainBufferedEvents (resultTimeout) misses the message; routeWaiter then
+// pushes it into the orphaned waiter channel and returns true so handleMessage
+// never falls back to handleUnrouted. The job_sent is silently lost.
+func TestProbeRouteWaiterOrphanInstrumented(t *testing.T) {
+	fx := newPoolFixture(t)
+	// accept 400ms (default fixture), result timeout 250ms.
+	fx.m.SetTimings(400*time.Millisecond, 250*time.Millisecond, 5*time.Second)
+	dev, _ := fx.addDevice("Titular", "+5355551401", &fx.app.ID)
+	w := fx.connect(dev.ID)
+	w.hello()
+
+	otpID, jobID := fx.createJob("+5355551400")
+	ch := fx.dispatch(jobID, "+5355551400")
+	offer := w.read(2 * time.Second)
+	expectType(t, offer, TypeJobOffer)
+	attemptID := offer["attempt_id"].(string)
+	w.send(map[string]any{"type": TypeJobAccept, "job_id": jobID, "attempt_id": attemptID})
+	expectType(t, w.read(2*time.Second), TypeJobCommit)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	probeAfterWaiterLookup = func(aid string, msg workerMsg) {
+		if aid == attemptID && msg.Type == TypeJobSent {
+			close(entered)
+			<-release
+		}
+	}
+	defer func() { probeAfterWaiterLookup = nil }()
+
+	w.send(map[string]any{"type": TypeJobStarted, "job_id": jobID, "attempt_id": attemptID})
+	w.send(map[string]any{"type": TypeJobSent, "job_id": jobID, "attempt_id": attemptID, "result_code": 0})
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("routeWaiter hook never reached")
+	}
+	// Wait for resultTimeout to fire while readPump is paused after lookup.
+	out := awaitOutcome(t, ch)
+	t.Logf("dispatch outcome while routeWaiter paused: %+v", out)
+	// Let routeWaiter push the message into the removed waiter channel.
+	close(release)
+	time.Sleep(200 * time.Millisecond)
+
+	job, _ := fx.st.GetJob(context.Background(), jobID)
+	otp, _ := fx.st.GetOTPRequest(context.Background(), otpID)
+	t.Logf("after routeWaiter resumed: job.status=%s sent_at=%v cost_cup=%v otp.status=%s", job.Status, job.SentAt, job.CostCUP, otp.Status)
+	if out.Status != OutcomePending || job.Status != "queued" || job.SentAt != nil || otp.Status != "pending" {
+		t.Fatalf("expected lost job_sent with job still queued")
+	}
+}

@@ -1,0 +1,191 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Probe 1: failed dispatch (503 no_device) burns cooldown and recipient daily quota.
+func TestProbeFailedDispatchBurnsCooldownAndDailyQuota(t *testing.T) {
+	ctx := context.Background()
+	fx := newSvcFixture(t)
+	fx.fake.setMode("failed", "no_device")
+	if _, e := fx.send(t, "+5355559001", "login", "fail-1"); e == nil || e.Code != "no_device" {
+		t.Fatalf("first send err=%+v", e)
+	}
+	// Even with different idempotency key: cooldown triggers even though no SMS was sent.
+	if _, e := fx.send(t, "+5355559001", "login", "fail-2"); e == nil || e.Code != "cooldown" {
+		t.Fatalf("retry after failed dispatch err=%+v, want cooldown", e)
+	}
+	// Verify count includes the failed request.
+	settings, _ := fx.st.GetSettings(ctx)
+	start, end := settings.DayBounds(*fx.clock)
+	n, _ := fx.st.CountOTPRequestsByPhoneInRange(ctx, "+5355559001", start, end)
+	last, _ := fx.st.LastOTPRequestTime(ctx, "+5355559001")
+	t.Logf("OTP requests counted today for phone after 1 failed dispatch: n=%d last=%d (now=%d)", n, last, fx.clock.UnixMilli())
+
+	// Recipient daily max 1: failed dispatch consumes it.
+	fx2 := newSvcFixture(t)
+	settings, _ = fx2.st.GetSettings(ctx)
+	settings.ResendCooldownSeconds = 0
+	settings.MaxOTPPerRecipientPerDay = 1
+	if _, err := fx2.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	fx2.fake.setMode("failed", "no_device")
+	if _, e := fx2.send(t, "+5355559002", "login", "fail-a"); e == nil || e.Code != "no_device" {
+		t.Fatalf("second fixture first send err=%+v", e)
+	}
+	fx2.fake.setMode("sent", "")
+	if _, e := fx2.send(t, "+5355559002", "login", "fail-b"); e == nil || e.Code != "recipient_daily_limit" {
+		t.Fatalf("retry after failed dispatch with new key err=%+v, want recipient_daily_limit", e)
+	}
+}
+
+// Probe 2: replay of failed dispatch stays 503 forever even after service recovers.
+func TestProbeFailedIdempotencyKeyStuck(t *testing.T) {
+	fx := newSvcFixture(t)
+	fx.fake.setMode("failed", "no_device")
+	if _, e := fx.send(t, "+5355559011", "login", "stuck-1"); e == nil || e.Code != "no_device" {
+		t.Fatalf("first err=%+v", e)
+	}
+	fx.fake.setMode("sent", "")
+	// Advance past cooldown; new key works, old key still 503 forever.
+	*fx.clock = fx.clock.Add(2 * time.Minute)
+	if r, e := fx.send(t, "+5355559011", "login", "stuck-2"); e != nil || r.Status != "sent" {
+		t.Fatalf("new key after recovery: r=%+v e=%+v", r, e)
+	}
+	_, e := fx.send(t, "+5355559011", "login", "stuck-1")
+	t.Logf("replay of failed key after recovery: %+v (calls=%d)", e, fx.fake.count())
+	if e == nil || e.Code != "no_device" {
+		t.Fatalf("expected stuck 503 no_device, got %+v", e)
+	}
+	if !strings.Contains(e.Message, "Idempotency-Key") {
+		t.Logf("503 message does not mention Idempotency-Key: %q", e.Message)
+	}
+}
+
+// Probe 3: template valid at creation becomes 500 after changing global digits.
+func TestProbeTemplateDigitsChangeBreaksSends(t *testing.T) {
+	ctx := context.Background()
+	fx := newSvcFixture(t)
+	settings, _ := fx.st.GetSettings(ctx)
+	settings.OTPCodeDigits = 4
+	if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	prefix := "KHouse: tu codigo es {code}."
+	body := prefix + strings.Repeat("x", 160-len(prefix))
+	t.Logf("body len=%d sample(after 4-digit code)=%d sample(after 8-digit code)=%d", len(body), len(body)-len("{code}")+4, len(body)-len("{code}")+8)
+	if _, err := fx.st.CreateTemplate(ctx, fx.app.ID, "digits4", "d4", body); err != nil {
+		t.Fatalf("create template at 4 digits: %v", err)
+	}
+	// Now raise digits to 8; existing template is not re-validated.
+	settings.OTPCodeDigits = 8
+	if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	_, e := fx.send(t, "+5355559021", "digits4", "digits-8")
+	t.Logf("send after digits change: %+v", e)
+	if e == nil || e.Code != "template_invalid" || e.Status != 500 {
+		t.Fatalf("expected 500 template_invalid, got %+v", e)
+	}
+}
+
+// Probe 4: TTL seconds to template minutes rounding.
+func TestProbeTTLMinutesRounding(t *testing.T) {
+	ctx := context.Background()
+	fx := newSvcFixture(t)
+	settings, _ := fx.st.GetSettings(ctx)
+	settings.ResendCooldownSeconds = 0
+	if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	ttl := 90
+	app := fx.app
+	app.OTPTTLSeconds = &ttl
+	updated, err := fx.st.UpdateApp(ctx, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.app = updated
+	if _, e := fx.send(t, "+5355559031", "login", "ttl90"); e != nil {
+		t.Fatalf("send: %+v", e)
+	}
+	t.Logf("TTL=90s rendered body: %q", fx.fake.lastBody())
+	ttl30 := 30
+	updated.OTPTTLSeconds = &ttl30
+	fx.app, _ = fx.st.UpdateApp(ctx, updated)
+	*fx.clock = fx.clock.Add(2 * time.Minute)
+	if _, e := fx.send(t, "+5355559032", "login", "ttl30"); e != nil {
+		t.Fatalf("send 30: %+v", e)
+	}
+	t.Logf("TTL=30s rendered body: %q", fx.fake.lastBody())
+}
+
+// Probe 5: failed dispatch request counts as an OTP request in metrics and verify rate.
+func TestProbeMetricsVerifyRateIncludesFailedDispatch(t *testing.T) {
+	ctx := context.Background()
+	fx := newSvcFixture(t)
+	settings, _ := fx.st.GetSettings(ctx)
+	settings.ResendCooldownSeconds = 0
+	if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	fx.fake.setMode("failed", "no_device")
+	if _, e := fx.send(t, "+5355559041", "login", "m-fail"); e == nil || e.Code != "no_device" {
+		t.Fatalf("fail send: %+v", e)
+	}
+	fx.fake.setMode("sent", "")
+	r1, e := fx.send(t, "+5355559042", "login", "m-ok1")
+	if e != nil {
+		t.Fatalf("ok send1: %+v", e)
+	}
+	code1 := lastCode(t, fx.fake)
+	if _, e := fx.verify(t, r1.RequestID, code1); e != nil {
+		t.Fatalf("verify1: %+v", e)
+	}
+	start, end := settings.DayBounds(*fx.clock)
+	m, err := fx.st.Metrics(ctx, start, end, fx.app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("metrics: %+v verify_rate=%.2f delivery_rate=%.2f\n", m, m.VerifyRate(), m.DeliveryRate())
+}
+
+// Probe 6: template accepted with sample minutes=5 can fail at send with TTL 3600 (minutes=60).
+func TestProbeTemplateMinutesValidationMismatch(t *testing.T) {
+	ctx := context.Background()
+	fx := newSvcFixture(t)
+	settings, _ := fx.st.GetSettings(ctx)
+	settings.ResendCooldownSeconds = 0
+	if _, err := fx.st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	// Build body whose sample with 6-digit code and minutes=5 renders to exactly 160 chars.
+	base := "KHouse: codigo {code} vence en {minutes} min."
+	// rendered len = len(base) - len("{code}") - len("{minutes}") + 6 + len("5")
+	renderedBase := len(base) - len("{code}") - len("{minutes}") + 6 + 1
+	body := base + strings.Repeat("x", 160-renderedBase)
+	t.Logf("template body len=%d; rendered with code6+minutes5=%d; with code6+minutes60=%d", len(body), renderedBase, renderedBase+1)
+	if _, err := fx.st.CreateTemplate(ctx, fx.app.ID, "longttl", "long", body); err != nil {
+		t.Fatalf("create template: %v", err)
+	}
+	// Configure maximum TTL via app override.
+	ttl := 3600
+	app := fx.app
+	app.OTPTTLSeconds = &ttl
+	updated, err := fx.st.UpdateApp(ctx, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.app = updated
+	_, e := fx.send(t, "+5355559051", "longttl", "ttl3600")
+	t.Logf("send with TTL=3600: %+v", e)
+	if e == nil || e.Code != "template_invalid" || e.Status != 500 {
+		t.Fatalf("expected 500 template_invalid, got %+v", e)
+	}
+}

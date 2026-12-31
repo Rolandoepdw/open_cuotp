@@ -1,0 +1,16 @@
+﻿package store
+
+import (
+	"context"
+	"fmt"
+	"testing"
+)
+
+func TestProbeEmptyTimezoneAccepted(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+	st, _ := s.GetSettings(ctx)
+	st.Timezone = ""
+	got, err := s.UpdateSettings(ctx, st)
+	fmt.Printf("UpdateSettings(Timezone=\"\") => err=%v saved=%q loc=%v\n", err, got.Timezone, got.Location())
+}

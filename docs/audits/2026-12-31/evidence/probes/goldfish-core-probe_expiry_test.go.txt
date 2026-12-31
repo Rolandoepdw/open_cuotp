@@ -1,0 +1,81 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/otp"
+)
+
+func TestProbeExpireStaleCommittedAttempt(t *testing.T) {
+	ctx := context.Background()
+	s, now := newTestStore(t)
+	app, _, err := s.CreateApp(ctx, "KHouse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, _ := s.CreateDevice(ctx, "Redmi 15")
+	if err := s.ApplyTelemetry(ctx, dev.ID, Telemetry{Sims: []SimReport{{Slot: 0, Present: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	sims, _ := s.ListSimsByDevice(ctx, dev.ID)
+	sim, err := s.UpdateSim(ctx, sims[0].ID, SimUpdate{PhoneNumber: "+5355550001", IsActive: true, DailyLimit: 5, MinIntervalSeconds: 0, TitularAppID: &app.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowMs := now.UnixMilli()
+	otpID := otp.NewID("otp")
+	jobID := otp.NewID("job")
+	req := &OTPRequest{ID: otpID, AppID: app.ID, Phone: "+5355550002", Purpose: "login", IdempotencyKey: "idem-x", RequestHash: "h",
+		CodeDigits: 6, CodeHash: "h", MaxAttempts: 5, Status: "pending", ExpiresAt: nowMs + 30_000}
+	job := &SMSJob{ID: jobID, OTPRequestID: otpID, AppID: app.ID, Recipient: "+5355550002"}
+	if err := s.InsertOTPAndJob(ctx, req, job); err != nil {
+		t.Fatal(err)
+	}
+	a := &SMSAttempt{JobID: jobID, SimID: sim.ID, DeviceID: dev.ID}
+	if err := s.CreateAttempt(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.MarkAttemptAccepted(ctx, a.ID, nowMs)
+	_, _ = s.MarkAttemptCommitted(ctx, a.ID, nowMs)
+	_, _ = s.MarkAttemptStarted(ctx, a.ID, nowMs+100)
+
+	// Simulate OTP expiring while the worker has a committed/started attempt and
+	// its job_sent arrives shortly after the expiry sweep.
+	*now = now.Add(31 * time.Second)
+	if err := s.ExpireStale(ctx, now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	gotReq, _ := s.GetOTPRequest(ctx, otpID)
+	gotJob, _ := s.GetJob(ctx, jobID)
+	gotAtt, _ := s.GetAttempt(ctx, a.ID)
+	fmt.Printf("after ExpireStale: otp=%s job=%s failure_stage=%v failure_code=%v att=%s\n",
+		gotReq.Status, gotJob.Status, derefStr(gotJob.FailureStage), derefStr(gotJob.FailureCode), gotAtt.Status)
+
+	// Late SENT arrives from worker (message already handed to radio before expiry).
+	okAtt, _ := s.MarkAttemptSent(ctx, a.ID, -1, now.UnixMilli())
+	okJob, _ := s.MarkJobSent(ctx, jobID, sim.ID, dev.ID, false, 2, 11.11, now.UnixMilli())
+	gotReq, _ = s.GetOTPRequest(ctx, otpID)
+	gotJob, _ = s.GetJob(ctx, jobID)
+	fmt.Printf("late SENT: MarkAttemptSent=%v MarkJobSent=%v -> otp=%s job=%s cost_cup=%v sent_at=%v\n",
+		okAtt, okJob, gotReq.Status, gotJob.Status, gotJob.CostCUP, gotJob.SentAt)
+
+	// Late DELIVERED is also ignored.
+	okDel, _ := s.MarkJobDelivered(ctx, jobID, now.UnixMilli()+1000)
+	gotJob, _ = s.GetJob(ctx, jobID)
+	fmt.Printf("late DELIVERED: MarkJobDelivered=%v -> job=%s delivered_at=%v\n", okDel, gotJob.Status, gotJob.DeliveredAt)
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return *p
+}
+
+func TestProbeEmptyTimezoneAndZeroCostValidation(t *testing.T) {
+	loc, err := time.LoadLocation("")
+	fmt.Printf("LoadLocation(\"\") => %v err=%v\n", loc, err)
+}

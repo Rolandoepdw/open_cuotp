@@ -71,8 +71,11 @@ Selection unit is a SIM, not a device. Candidate tiers for an app A:
 
 Inside a tier, pick the lowest utilization `sent_today / daily_limit`, then
 lowest `sent_today`. Eligibility: device connected and active, SIM active,
-present, configured, with remaining daily quota, device under `max_inflight`,
-and respect minimum interval between sends.
+present, configured, with no open attempt on that SIM, device under
+`max_inflight`, and respect minimum interval between sends. Daily limit counts
+sent SMS plus active queued-attempt reservations; reservations live in SQLite
+(open attempts of queued jobs) so an ambiguous attempt cannot be bypassed by
+another dispatch or a server restart.
 
 Handshake for each attempt (no blind failover):
 
@@ -83,12 +86,21 @@ Handshake for each attempt (no blind failover):
 4. Worker reports `job_sent` (SENT broadcast OK) or `job_failed`.
 5. Delivery broadcast later reports `job_delivered` or `job_delivery_failed`.
 
-Failover to the next SIM happens only when an attempt fails before sending
-(reject, accept timeout, explicit send failure, expired job). After commit the
-server never reassigns automatically, to avoid duplicate SMS. If the outcome is
-ambiguous within the API wait window, `send` returns `202 pending` and the app
-polls `GET /v1/otp/requests/{id}`. Worker re-sends pending statuses on reconnect;
-all server handlers are idempotent by attempt id.
+Failover to the next SIM happens only when an attempt fails **before** the
+commit has been queued (reject, accept timeout, expiry before commit, or
+`job_commit` send failure). Once `job_commit` was queued the server never
+reassigns automatically: a `job_failed` after commit fails that OTP request
+terminally (no second SIM), and a timeout/disconnect leaves the job queued and
+ambiguous with its SIM/device reservation retained. A late `job_sent` can still
+reconcile that job (even after expiry-grace closed it) and snapshot cost; if no
+receipt arrives the job is closed after the OTP expiry plus a 10-minute grace.
+If the outcome is ambiguous within the API wait window, `send` returns
+`202 pending` and the app polls `GET /v1/otp/requests/{id}`. Worker re-sends
+terminal statuses on reconnect; all server handlers are idempotent by attempt id.
+On startup, orphaned pre-commit queued jobs fail safely as `server_restart`;
+queued jobs with committed/started attempts stay ambiguous for late
+reconciliation/expiry, and verified OTPs with a queued job are reconciled from
+their winning attempt.
 
 ## Public API (`X-API-Key`)
 
@@ -128,6 +140,10 @@ Errors: `{ "error": "code", "message": "human text", ...extra }`.
 - Code: `crypto/rand`, default 6 digits (4–8 configurable). Stored as HMAC-SHA256
   (per-install secret) plus AES-GCM ciphertext while pending so failover can
   re-render the SMS; ciphertext is cleared on `sent`, verify, expiry or lock.
+  TTL is validated in whole minutes (60–3600 s, multiple of 60) so `{minutes}`
+  in the SMS is exact. Template validation uses the app's effective digits/TTL
+  and settings/app changes that would make any saved template overflow one
+  GSM-7 segment are rejected.
 - Verification: constant-time HMAC compare; max attempts; single use; expiry;
   success is idempotent.
 - Global limits: kill switch, allowed prefixes, OTP TTL, digits, max attempts,
@@ -147,7 +163,16 @@ Errors: `{ "error": "code", "message": "human text", ...extra }`.
 - Effective values come from SIM override or global; `cost_cup = round(sms_price_saldo * saldo_price_cup, 4)`.
 - On `job_sent` snapshot `cost_saldo` and `cost_cup` in the job. Spend metrics sum
   snapshot over jobs with `sent_at` in range, grouped by app, SIM and phone.
-- Budget checks use today's spend in CUP; quota checks use sent SMS count.
+- Budget checks use today's spend in CUP plus queued reservations priced at the
+  highest effective cost among SIMs eligible for the app (active, present,
+  numbered, with remaining quota, device active and route allowed); quota checks
+  use sent SMS plus queued reservations.
+- Recipient cooldown and daily OTP quota count only requests whose job reached
+  dispatch; pre-send dispatch failures (`no_device`, `sending_disabled`, etc.) do
+  not consume them. Verification rate is `verified / sent`; dispatch failures are
+  shown separately in the funnel.
+- Terminal OTP history is purged after `RETENTION_DAYS` (default 90; 0 disables)
+  with its jobs/attempts; pending requests and queued jobs are never purged.
 
 ## Dashboard (server-rendered, embedded)
 
@@ -164,9 +189,13 @@ settings (global limits, costs, admin password). CSRF token per session.
 - `minSdk 26`, no Play Services, sideloaded APK.
 - Foreground service (`specialUse`) + partial wake lock + boot receiver; UI
   checklist for permissions, battery optimization exemption and Xiaomi autostart.
-- OkHttp WebSocket with auth header, 15 s heartbeat, backoff + jitter; local
-  SQLite queue; per-subscription `SmsManager`; explicit `PendingIntent` broadcasts
-  for SENT and DELIVERED; raw result codes logged and reported.
+- OkHttp WebSocket with auth header, 15 s heartbeat, backoff + jitter, and a 15 s
+  handshake watchdog; local SQLite queue (device-protected storage); committed
+  jobs recovered only after server time is known from `welcome`/`config`; stale
+  `sending` rows remain ambiguous instead of being reported failed; replay takes
+  the newest 500 terminal rows; raw SENT codes are stored even if DELIVERED
+  arrives first; 401/403 rejection persists until re-pair; per-subscription
+  `SmsManager`; explicit `PendingIntent` broadcasts for SENT and DELIVERED.
 - Pairing via URL + code form (and QR scan when dependency builds cleanly).
 - Release build points to WSS; debug build allows cleartext for local LAN tests.
 
