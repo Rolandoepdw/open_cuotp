@@ -162,6 +162,11 @@
 - [x] Capturas de revisión visual del dashboard (login, resumen, app, teléfono,
       métricas, ajustes, móvil); corregido solapamiento de la barra de guardado en
       Ajustes y textos truncados en SIM.
+- [x] Ajuste visual del Resumen (31 dic): `#overview-live` pasa a columna flex con
+      `gap: 20px` (16px en móvil) y se elimina el `margin-top: 2px` de
+      `.overview-grid`, separando Canal de envío/Estado del sistema de las
+      estadísticas y de Últimos movimientos. Verificado en producción (escritorio
+      1440 y móvil 390) con assets `?v=20261231c`; commits `81690d9` y `cf96c4f`.
 - [x] Revisión Goldfish adversarial (backend y Android) con subagentes de contexto
       fresco: 0 bloqueantes P0; 4 P1 + 3 P2 backend y 1 P1 + 9 P2 Android resueltos y
       documentados en `docs/egm/review-goldfish.md`.
@@ -230,3 +235,4 @@
 | E2E v1.0.1 (pool) | `v101-pool-2` entregado y verificado; 11.11 CUP / 2.00 saldo; métricas finales 3/3 entregados, 5 solicitudes / 3 verificadas, 33.33 CUP / 6.00 saldo (2 fallos 503 de prueba) |
 | Reparación Redmi 8 | GMS `26.36.35` corrupto → fábrica `21.06.13`; Ajustes estable, 0 crashes |
 | Aviso «sin configurar» | Desaparece tras configurar SIM 1 y SIM 2 (inactiva con número) |
+| Espaciado Resumen | `#overview-live` con gap 20px/16px en producción; CSS `v=20261231c` verificado y capturas 1440/390 revisadas |
