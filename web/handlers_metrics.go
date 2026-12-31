@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -61,15 +62,15 @@ func parseMetricsFilters(r *http.Request, settings store.Settings) (metricsFilte
 		f.From = fromDay.Format("2006-01-02")
 		f.To = toDay.Format("2006-01-02")
 	}
-	if days := int(toDay.Sub(fromDay).Hours()/24) + 1; days > 92 {
+	if store.CalendarDaysInclusive(fromDay, toDay) > 92 {
 		if warn == "" {
 			warn = "El rango máximo es de 92 días; se ajustó la fecha desde."
 		}
 		fromDay = toDay.AddDate(0, 0, -91)
 		f.From = fromDay.Format("2006-01-02")
 	}
-	f.FromMs = time.Date(fromDay.Year(), fromDay.Month(), fromDay.Day(), 0, 0, 0, 0, loc).UnixMilli()
-	f.ToMs = time.Date(toDay.Year(), toDay.Month(), toDay.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1).UnixMilli()
+	f.FromMs, _ = store.DayBoundsForDate(fromDay.Year(), fromDay.Month(), fromDay.Day(), loc)
+	_, f.ToMs = store.DayBoundsForDate(toDay.Year(), toDay.Month(), toDay.Day(), loc)
 	return f, warn
 }
 
@@ -94,27 +95,26 @@ type appMetrics struct {
 	M   store.Metrics
 }
 
-func (s *Server) metricsDataset(r *http.Request, f metricsFilters) (store.Metrics, []dayMetrics, []appMetrics, []store.SimMetrics, []store.App, error) {
+func (s *Server) metricsDataset(r *http.Request, f metricsFilters) (store.Metrics, []dayMetrics, []appMetrics, []store.SimMetrics, []store.DeviceMetrics, []store.App, error) {
 	ctx := r.Context()
 	totals, err := s.st.Metrics(ctx, f.FromMs, f.ToMs, f.AppID)
 	if err != nil {
-		return totals, nil, nil, nil, nil, err
+		return totals, nil, nil, nil, nil, nil, err
 	}
 	series := []dayMetrics{}
 	fromDay, _ := parseDate(f.From, f.Loc)
 	toDay, _ := parseDate(f.To, f.Loc)
 	for d := fromDay; !d.After(toDay); d = d.AddDate(0, 0, 1) {
-		start := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, f.Loc)
-		end := start.AddDate(0, 0, 1)
-		m, err := s.st.Metrics(ctx, start.UnixMilli(), end.UnixMilli(), f.AppID)
+		start, end := store.DayBoundsForDate(d.Year(), d.Month(), d.Day(), f.Loc)
+		m, err := s.st.Metrics(ctx, start, end, f.AppID)
 		if err != nil {
-			return totals, nil, nil, nil, nil, err
+			return totals, nil, nil, nil, nil, nil, err
 		}
 		series = append(series, dayMetrics{Date: d, Label: d.Format("02") + " " + esMonths[int(d.Month())-1], M: m})
 	}
 	apps, err := s.st.ListApps(ctx)
 	if err != nil {
-		return totals, nil, nil, nil, nil, err
+		return totals, nil, nil, nil, nil, nil, err
 	}
 	byApp := []appMetrics{}
 	for _, a := range apps {
@@ -123,15 +123,19 @@ func (s *Server) metricsDataset(r *http.Request, f metricsFilters) (store.Metric
 		}
 		m, err := s.st.Metrics(ctx, f.FromMs, f.ToMs, a.ID)
 		if err != nil {
-			return totals, nil, nil, nil, nil, err
+			return totals, nil, nil, nil, nil, nil, err
 		}
 		byApp = append(byApp, appMetrics{App: a, M: m})
 	}
 	bySIM, err := s.st.MetricsBySIM(ctx, f.FromMs, f.ToMs, f.AppID)
 	if err != nil {
-		return totals, nil, nil, nil, nil, err
+		return totals, nil, nil, nil, nil, nil, err
 	}
-	return totals, series, byApp, bySIM, apps, nil
+	byDevice, err := s.st.MetricsByDevice(ctx, f.FromMs, f.ToMs, f.AppID)
+	if err != nil {
+		return totals, nil, nil, nil, nil, nil, err
+	}
+	return totals, series, byApp, bySIM, byDevice, apps, nil
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
@@ -145,9 +149,19 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	f, warn := parseMetricsFilters(r, settings)
 	if warn != "" {
-		data["Error"] = warn
+		data["Notice"] = warn
 	}
-	totals, series, byApp, bySIM, apps, err := s.metricsDataset(r, f)
+	if f.AppID > 0 {
+		if _, err := s.st.GetApp(ctx, f.AppID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				s.notFound(w, r)
+				return
+			}
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+	}
+	totals, series, byApp, bySIM, byDevice, apps, err := s.metricsDataset(r, f)
 	if err != nil {
 		slog.Error("metrics query failed", "err", err)
 		http.Error(w, "error interno", http.StatusInternalServerError)
@@ -170,6 +184,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	data["Series"] = series
 	data["ByApp"] = byApp
 	data["BySIM"] = bySIM
+	data["ByDevice"] = byDevice
 	data["MaxSent"] = maxSent
 	data["MaxCost"] = maxCost
 	data["CSVQuery"] = metricsURL(f)
@@ -199,7 +214,17 @@ func (s *Server) handleMetricsCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, _ := parseMetricsFilters(r, settings)
-	totals, series, _, _, _, err := s.metricsDataset(r, f)
+	if f.AppID > 0 {
+		if _, err := s.st.GetApp(ctx, f.AppID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				s.notFound(w, r)
+				return
+			}
+			http.Error(w, "error interno", http.StatusInternalServerError)
+			return
+		}
+	}
+	totals, series, _, _, _, _, err := s.metricsDataset(r, f)
 	if err != nil {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return

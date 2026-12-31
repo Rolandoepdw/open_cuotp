@@ -47,8 +47,8 @@
       <div class="form-grid">
         <div class="field">
           <label for="s-ttl">Vigencia del OTP (segundos)</label>
-          <input id="s-ttl" name="otp_ttl_seconds" type="number" min="30" max="3600" value="{{.S.OTPTTLSeconds}}" required>
-          <span class="hint">{{.TF.Duration .S.OTPTTLSeconds}} · entre 30 y 3600 s</span>
+          <input id="s-ttl" name="otp_ttl_seconds" type="number" min="60" max="3600" step="60" value="{{.S.OTPTTLSeconds}}" required>
+          <span class="hint">{{.TF.Duration .S.OTPTTLSeconds}} · múltiplo de 60, entre 60 y 3600 s</span>
         </div>
         <div class="field">
           <label for="s-digits">Dígitos del código</label>
@@ -88,17 +88,17 @@
         </div>
         <div class="field">
           <label for="s-gbudget">Presupuesto diario global (CUP)</label>
-          <input id="s-gbudget" name="global_daily_budget_cup" type="text" inputmode="decimal" value="{{.TF.CUPRaw .S.GlobalDailyBudgetCUP}}" required>
-          <span class="hint">0 = sin presupuesto. Usa el costo global estimado.</span>
+          <input id="s-gbudget" name="global_daily_budget_cup" type="text" inputmode="decimal" value="{{.TF.MoneyInput .S.GlobalDailyBudgetCUP}}" required>
+          <span class="hint">0 = sin presupuesto. Reserva con el costo máximo efectivo de las SIM elegibles.</span>
         </div>
         <div class="field">
           <label for="sms_price_saldo">Precio de un SMS (saldo)</label>
-          <input id="sms_price_saldo" name="sms_price_saldo" type="text" inputmode="decimal" value="{{formatFloat .S.SMSPriceSaldo}}" required data-cost-saldo>
+          <input id="sms_price_saldo" name="sms_price_saldo" type="text" inputmode="decimal" value="{{.TF.MoneyInput .S.SMSPriceSaldo}}" required data-cost-saldo>
           <span class="hint">Cuánto saldo descuenta cada SMS. Normalmente 1.</span>
         </div>
         <div class="field">
           <label for="saldo_price_cup">Valor de 1 saldo (CUP)</label>
-          <input id="saldo_price_cup" name="saldo_price_cup" type="text" inputmode="decimal" value="{{formatFloat .S.SaldoPriceCUP}}" required data-cost-cup>
+          <input id="saldo_price_cup" name="saldo_price_cup" type="text" inputmode="decimal" value="{{.TF.MoneyInput .S.SaldoPriceCUP}}" required data-cost-cup>
           <span class="hint">Cuánto cuesta comprar 1 unidad de saldo, en CUP.</span>
         </div>
       </div>

@@ -6,7 +6,7 @@
   <meta name="csrf-token" content="{{.CSRF}}">
   <title>{{.Title}} · OpenCuOTP</title>
   <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/css/app.css?v=20261231c">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261231d">
 </head>
 <body hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
 <div class="shell">
@@ -53,7 +53,7 @@
       </a>
     </nav>
 
-    <a class="side-status" href="/devices">
+    <a class="side-status" id="side-status" href="/devices">
       <span class="dot {{if gt .OnlineCount 0}}ok live{{end}}"></span>
       <span class="side-status-text">
         <strong>{{.OnlineCount}} {{if eq .OnlineCount 1}}teléfono en línea{{else}}teléfonos en línea{{end}}</strong>
@@ -66,8 +66,8 @@
     <header class="topbar">
       <h1 class="page-title">{{.Title}}</h1>
       <div class="topbar-meta">
-        <span class="clock">{{.TF.TodayLabel}}</span>
-        <span class="live-pill {{if gt .OnlineCount 0}}is-live{{end}}"><span class="dot {{if gt .OnlineCount 0}}ok live{{end}}"></span>{{if gt .OnlineCount 0}}En vivo{{else}}Sin teléfonos{{end}}</span>
+        <span class="clock" id="topbar-clock">{{.TF.TodayLabel}}</span>
+        <span class="live-pill {{if gt .OnlineCount 0}}is-live{{end}}" id="live-pill"><span id="live-dot" class="dot {{if gt .OnlineCount 0}}ok live{{end}}"></span>{{if gt .OnlineCount 0}}En vivo{{else}}Sin teléfonos{{end}}</span>
         <span class="user-chip"><span class="avatar">{{initials .Admin}}</span><span class="user-name">{{.Admin}}</span></span>
         <form method="post" action="/logout" class="logout-form">
           <input type="hidden" name="_csrf" value="{{.CSRF}}">
@@ -86,9 +86,21 @@
   </div>
 </div>
 <script src="/static/vendor/htmx.min.js?v=2.0.4" defer></script>
-<script src="/static/js/app.js?v=20261231c" defer></script>
+<script src="/static/js/app.js?v=20261231d" defer></script>
 </body>
 </html>
+{{end}}
+
+{{define "chrome_oob"}}
+<span id="topbar-clock" hx-swap-oob="innerHTML">{{.TF.TodayLabel}}</span>
+<span id="live-pill" class="live-pill {{if gt .OnlineCount 0}}is-live{{end}}" hx-swap-oob="outerHTML"><span id="live-dot" class="dot {{if gt .OnlineCount 0}}ok live{{end}}"></span>{{if gt .OnlineCount 0}}En vivo{{else}}Sin teléfonos{{end}}</span>
+<a id="side-status" class="side-status" href="/devices" hx-swap-oob="outerHTML">
+  <span class="dot {{if gt .OnlineCount 0}}ok live{{end}}"></span>
+  <span class="side-status-text">
+    <strong>{{.OnlineCount}} {{if eq .OnlineCount 1}}teléfono en línea{{else}}teléfonos en línea{{end}}</strong>
+    <small>Ver el canal de envío</small>
+  </span>
+</a>
 {{end}}
 
 {{define "toasts"}}
@@ -113,6 +125,11 @@
 {{define "inline_error"}}{{if .}}<div class="alert alert-err" role="alert">
   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 16.5v.2"/><circle cx="12" cy="12" r="9"/></svg>
   <div><strong>No se pudo completar</strong><span>{{.}}</span></div>
+</div>{{end}}{{end}}
+
+{{define "inline_notice"}}{{if .}}<div class="alert alert-warn" role="status">
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 21 19H3L12 3.5ZM12 9.5v4.5M12 16.8v.2"/></svg>
+  <div><strong>Aviso</strong><span>{{.}}</span></div>
 </div>{{end}}{{end}}
 
 {{define "icon_check"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>{{end}}

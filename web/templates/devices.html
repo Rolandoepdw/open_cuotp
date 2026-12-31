@@ -65,3 +65,5 @@
 </div>
 {{end}}
 {{end}}
+
+{{define "devices_list_partial"}}{{template "devices_list" .}}{{if .IsPartial}}{{template "chrome_oob" .}}{{end}}{{end}}

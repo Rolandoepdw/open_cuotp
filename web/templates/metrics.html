@@ -1,6 +1,7 @@
 {{define "page_metrics"}}
 {{template "top" .}}
 {{template "inline_error" .Error}}
+{{template "inline_notice" .Notice}}
 <section class="panel filter-panel">
   <form class="filters" method="get" action="/metrics">
     <div class="field">
@@ -38,7 +39,7 @@
   <div class="kpi">
     <div class="kpi-label">Solicitudes OTP</div>
     <div class="kpi-value">{{.Totals.Requests}}</div>
-    <div class="kpi-sub">{{.Totals.Verified}} verificadas · tasa {{.TF.Rate .Totals.Verified .Totals.Requests}}</div>
+    <div class="kpi-sub">{{.Totals.Verified}} verificadas · tasa {{.TF.Rate .Totals.Verified .Totals.Sent}} de enviados · {{.Totals.DispatchFailed}} fallidas al enviar</div>
   </div>
   <div class="kpi">
     <div class="kpi-label">SMS enviados</div>
@@ -72,19 +73,24 @@
         <span class="funnel-count">{{.Totals.Requests}}</span>
       </div>
       <div class="funnel-row">
+        <span class="funnel-label">Fallidos al envío</span>
+        <div class="funnel-track"><span class="funnel-fill fill-failed" style="width: {{pctInt .Totals.DispatchFailed .Totals.Requests}}%"></span></div>
+        <span class="funnel-count">{{.Totals.DispatchFailed}} <small>{{.TF.Rate .Totals.DispatchFailed .Totals.Requests}} de solicitudes</small></span>
+      </div>
+      <div class="funnel-row">
         <span class="funnel-label">Enviados</span>
         <div class="funnel-track"><span class="funnel-fill fill-sent" style="width: {{pctInt .Totals.Sent .Totals.Requests}}%"></span></div>
-        <span class="funnel-count">{{.Totals.Sent}} <small>{{.TF.Rate .Totals.Sent .Totals.Requests}}</small></span>
+        <span class="funnel-count">{{.Totals.Sent}} <small>{{.TF.Rate .Totals.Sent .Totals.Requests}} de solicitudes</small></span>
       </div>
       <div class="funnel-row">
         <span class="funnel-label">Entregados</span>
-        <div class="funnel-track"><span class="funnel-fill fill-delivered" style="width: {{pctInt .Totals.Delivered .Totals.Requests}}%"></span></div>
-        <span class="funnel-count">{{.Totals.Delivered}} <small>{{.TF.Rate .Totals.Delivered .Totals.Requests}}</small></span>
+        <div class="funnel-track"><span class="funnel-fill fill-delivered" style="width: {{pctInt .Totals.Delivered .Totals.Sent}}%"></span></div>
+        <span class="funnel-count">{{.Totals.Delivered}} <small>{{.TF.Rate .Totals.Delivered .Totals.Sent}} de enviados</small></span>
       </div>
       <div class="funnel-row">
         <span class="funnel-label">Verificados</span>
-        <div class="funnel-track"><span class="funnel-fill fill-verified" style="width: {{pctInt .Totals.Verified .Totals.Requests}}%"></span></div>
-        <span class="funnel-count">{{.Totals.Verified}} <small>{{.TF.Rate .Totals.Verified .Totals.Requests}}</small></span>
+        <div class="funnel-track"><span class="funnel-fill fill-verified" style="width: {{pctInt .Totals.Verified .Totals.Sent}}%"></span></div>
+        <span class="funnel-count">{{.Totals.Verified}} <small>{{.TF.Rate .Totals.Verified .Totals.Sent}} de enviados</small></span>
       </div>
     </div>
     {{if eq .Totals.Requests 0}}<p class="muted small funnel-note">No hubo solicitudes en este período.</p>{{end}}
@@ -144,7 +150,7 @@
           <tr>
             <td><a class="row-link" href="/metrics?app={{.App.ID}}&from={{$.FFrom}}&to={{$.FTo}}"><strong>{{.App.Name}}</strong></a>{{if not .App.IsActive}} <span class="chip neutral">inactiva</span>{{end}}</td>
             <td>{{.M.Requests}}</td>
-            <td>{{.M.Verified}} <span class="muted">· {{$.TF.Rate .M.Verified .M.Requests}}</span></td>
+            <td>{{.M.Verified}} <span class="muted">· {{$.TF.Rate .M.Verified .M.Sent}} de enviados</span></td>
             <td>{{.M.Sent}}</td>
             <td>{{$.TF.Rate .M.Delivered .M.Sent}}</td>
             <td class="mono">{{$.TF.CUP .M.CostCUP}}</td>
@@ -187,5 +193,34 @@
     {{end}}
   </section>
 </div>
+
+<section class="panel panel-table">
+  <div class="section-head">
+    <div>
+      <h2>Por teléfono</h2>
+      <p class="section-sub">Total por dispositivo, sumando todas sus SIM.</p>
+    </div>
+  </div>
+  {{if .ByDevice}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>Teléfono</th><th>Enviados</th><th>Entregados</th><th>Gasto saldo</th><th>Gasto CUP</th></tr></thead>
+      <tbody>
+        {{range .ByDevice}}
+        <tr>
+          <td><strong>{{.DeviceName}}</strong></td>
+          <td>{{.Sent}}</td>
+          <td>{{.Delivered}} <span class="muted">· {{$.TF.Rate .Delivered .Sent}}</span></td>
+          <td class="mono">{{$.TF.Saldo .CostSaldo}}</td>
+          <td class="mono">{{$.TF.CUP .CostCUP}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty empty-inline"><h3>Sin envíos por teléfono</h3><p>El desglose por dispositivo aparecerá cuando se envíe el primer SMS del período.</p></div>
+  {{end}}
+</section>
 {{template "bottom" .}}
 {{end}}

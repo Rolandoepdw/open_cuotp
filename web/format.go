@@ -126,8 +126,30 @@ func (f TF) CUPPtr(p *float64) string {
 	return f.CUP(*p)
 }
 
-// CUPRaw formats a CUP amount without unit (for inputs/labels).
+// CUPRaw formats a CUP amount without unit (for labels/placeholders with 2 decimals).
 func (f TF) CUPRaw(v float64) string { return fmt.Sprintf("%.2f", v) }
+
+// MoneyInput renders an editable money field with the full 4-decimal storage
+// precision (trailing zeros trimmed) so submitting a form does not silently
+// round 5.5556 to 5.56.
+func (f TF) MoneyInput(v float64) string {
+	s := strconv.FormatFloat(v, 'f', 4, 64)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	}
+	if s == "" || s == "-0" {
+		return "0"
+	}
+	return s
+}
+
+// MoneyInputPtr is MoneyInput for an optional override (empty when nil).
+func (f TF) MoneyInputPtr(p *float64) string {
+	if p == nil {
+		return ""
+	}
+	return f.MoneyInput(*p)
+}
 
 // Saldo formats a saldo amount.
 func (f TF) Saldo(v float64) string { return fmt.Sprintf("%.2f saldo", v) }

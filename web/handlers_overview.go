@@ -60,8 +60,18 @@ func (s *Server) overviewData(r *http.Request, tf TF) (map[string]any, error) {
 	}
 	activeSims := 0
 	needsConfig := 0
+	devByID := make(map[int64]store.Device, len(devices))
+	for _, d := range devices {
+		devByID[d.ID] = d
+	}
 	for _, sim := range sims {
-		if sim.PhoneNumber != nil && *sim.PhoneNumber != "" && sim.IsActive {
+		dev := devByID[sim.DeviceID]
+		// "Lista" means actually eligible to send right now, not just configured:
+		// active+online device, present+active SIM with number and remaining quota.
+		ready := sim.IsActive && sim.IsPresent && sim.PhoneNumber != nil && strings.TrimSpace(*sim.PhoneNumber) != "" &&
+			sim.DailyLimit > 0 && usage[sim.ID].Sent < sim.DailyLimit &&
+			dev.ID != 0 && dev.Status == "active" && online[dev.ID]
+		if ready {
 			activeSims++
 		}
 		// Inactive SIMs that already have a number (e.g. no saldo) are intentionally
@@ -80,6 +90,7 @@ func (s *Server) overviewData(r *http.Request, tf TF) (map[string]any, error) {
 		"Today":          today,
 		"Devices":        lives,
 		"OnlineDevices":  onlineCount,
+		"OnlineCount":    onlineCount,
 		"TotalDevices":   len(devices),
 		"AppsCount":      len(apps),
 		"ActiveApps":     activeApps,
@@ -113,5 +124,6 @@ func (s *Server) handleOverviewPartial(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, "overview_live", data)
+	data["IsPartial"] = true
+	s.render(w, r, http.StatusOK, "overview_live_partial", data)
 }

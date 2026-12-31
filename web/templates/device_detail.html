@@ -3,85 +3,15 @@
 <a class="back-link" href="/devices">← Volver a Teléfonos</a>
 {{template "inline_error" .Error}}
 
-<div id="device-live" class="live-region" hx-get="/partials/devices/{{.Device.ID}}" hx-trigger="every 5s" hx-swap="innerHTML">
+<div id="device-live" class="live-region" hx-get="/partials/devices/{{.Device.ID}}" hx-trigger="every 5s" hx-swap="innerHTML" hx-indicator="#live-dot">
   {{template "device_live" .}}
 </div>
 
 <div class="detail-grid">
   <div class="stack">
-    <section class="panel">
-      <div class="section-head">
-        <div>
-          <h2>Líneas del teléfono</h2>
-          <p class="section-sub">Cada SIM se configura por separado: número, límite diario, costo y app titular.</p>
-        </div>
-      </div>
-      {{if .Sims}}
-        {{range .Sims}}
-        {{$sv := .}}
-        <article class="sim-card">
-          <header class="sim-card-head">
-            <div class="sim-card-title">
-              <span class="slot-badge">SIM {{add .Sim.Slot 1}}</span>
-              <strong>{{if .Sim.PhoneNumber}}{{$.TF.PhonePtr .Sim.PhoneNumber}}{{else}}Sin número{{end}}</strong>
-              {{if .Sim.IsPresent}}<span class="chip ok">Detectada</span>{{else}}<span class="chip neutral">Sin SIM</span>{{end}}
-              {{if .Sim.IsActive}}<span class="chip ok">Activa</span>{{else}}<span class="chip wait">Inactiva</span>{{end}}
-            </div>
-            <span class="sim-usage">{{.Usage.Sent}} / {{.Sim.DailyLimit}} SMS hoy</span>
-          </header>
-          <form method="post" action="/sims/{{.Sim.ID}}" class="form-stack">
-            <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-            <div class="form-grid">
-              <div class="field">
-                <label for="sim-phone-{{.Sim.ID}}">Número de la SIM</label>
-                <input id="sim-phone-{{.Sim.ID}}" class="mono" name="phone_number" type="tel" value="{{if .Sim.PhoneNumber}}{{$.TF.PhoneFullPtr .Sim.PhoneNumber}}{{end}}" placeholder="+5355551234" autocomplete="off">
-                <span class="hint">E.164. Android no siempre lo lee; escríbelo tú.</span>
-              </div>
-              <div class="field">
-                <label for="sim-limit-{{.Sim.ID}}">Límite diario (SMS)</label>
-                <input id="sim-limit-{{.Sim.ID}}" name="daily_limit" type="number" min="1" max="100000" value="{{.Sim.DailyLimit}}" required>
-              </div>
-              <div class="field">
-                <label for="sim-interval-{{.Sim.ID}}">Intervalo mínimo (s)</label>
-                <input id="sim-interval-{{.Sim.ID}}" name="min_interval_seconds" type="number" min="0" max="3600" value="{{.Sim.MinIntervalSeconds}}" required>
-                <span class="hint">Pausa mínima entre SMS de esta línea.</span>
-              </div>
-              <div class="field">
-                <label for="sim-app-{{.Sim.ID}}">App titular</label>
-                <select id="sim-app-{{.Sim.ID}}" name="titular_app_id">
-                  <option value="">Pool compartido</option>
-                  {{range $.Apps}}<option value="{{.ID}}" {{if eq $sv.TitularAppIDValue .ID}}selected{{end}}>{{.Name}}</option>{{end}}
-                </select>
-                <span class="hint">Solo una SIM titular por app; al elegirla se libera la anterior.</span>
-              </div>
-              <div class="field">
-                <label for="sim-saldo-{{.Sim.ID}}">Precio del SMS (saldo)</label>
-                <input id="sim-saldo-{{.Sim.ID}}" name="sms_cost_saldo_override" type="text" inputmode="decimal" value="{{$.TF.FloatPtr .Sim.SMSCostSaldoOverride}}" placeholder="Hereda: {{formatFloat $.Settings.SMSPriceSaldo}}">
-              </div>
-              <div class="field">
-                <label for="sim-cup-{{.Sim.ID}}">Valor de 1 saldo (CUP)</label>
-                <input id="sim-cup-{{.Sim.ID}}" name="saldo_price_cup_override" type="text" inputmode="decimal" value="{{$.TF.FloatPtr .Sim.SaldoPriceCUPOverride}}" placeholder="Hereda: {{formatFloat $.Settings.SaldoPriceCUP}}">
-              </div>
-            </div>
-            <div class="sim-card-foot">
-              <label class="switch">
-                <input type="checkbox" name="is_active" {{if .Sim.IsActive}}checked{{end}}>
-                <span class="switch-track"></span>
-                <span class="switch-label">SIM activa</span>
-              </label>
-              <span class="cost-note">{{$.TF.CUP .EffectiveCUP}} por SMS <span class="muted">· {{$.TF.Saldo .EffectiveSaldo}}</span></span>
-              <button class="btn btn-primary btn-sm" type="submit">Guardar SIM</button>
-            </div>
-          </form>
-        </article>
-        {{end}}
-      {{else}}
-      <div class="empty empty-inline">
-        <h3>Sin SIM reportadas todavía</h3>
-        <p>Cuando el worker se conecte por primera vez aparecerán aquí las dos ranuras del teléfono.</p>
-      </div>
-      {{end}}
-    </section>
+    <div id="sims-live" class="live-region" hx-get="/partials/devices/{{.Device.ID}}/sims" hx-trigger="every 5s" hx-swap="innerHTML" hx-indicator="#live-dot">
+      {{template "sims_list" .}}
+    </div>
   </div>
 
   <aside class="stack">
@@ -225,3 +155,82 @@
 </section>
 {{end}}
 {{end}}
+
+{{define "sims_list"}}
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <h2>Líneas del teléfono</h2>
+          <p class="section-sub">Cada SIM se configura por separado: número, límite diario, costo y app titular.</p>
+        </div>
+      </div>
+      {{if .Sims}}
+        {{range .Sims}}
+        {{$sv := .}}
+        <article class="sim-card">
+          <header class="sim-card-head">
+            <div class="sim-card-title">
+              <span class="slot-badge">SIM {{add .Sim.Slot 1}}</span>
+              <strong>{{if .Sim.PhoneNumber}}{{$.TF.PhonePtr .Sim.PhoneNumber}}{{else}}Sin número{{end}}</strong>
+              {{if .Sim.IsPresent}}<span class="chip ok">Detectada</span>{{else}}<span class="chip neutral">Sin SIM</span>{{end}}
+              {{if .Sim.IsActive}}<span class="chip ok">Activa</span>{{else}}<span class="chip wait">Inactiva</span>{{end}}
+            </div>
+            <span class="sim-usage">{{.Usage.Sent}} / {{.Sim.DailyLimit}} SMS hoy</span>
+          </header>
+          <form method="post" action="/sims/{{.Sim.ID}}" class="form-stack">
+            <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+            <div class="form-grid">
+              <div class="field">
+                <label for="sim-phone-{{.Sim.ID}}">Número de la SIM</label>
+                <input id="sim-phone-{{.Sim.ID}}" class="mono" name="phone_number" type="tel" value="{{if .Sim.PhoneNumber}}{{$.TF.PhoneFullPtr .Sim.PhoneNumber}}{{end}}" placeholder="+5355551234" autocomplete="off">
+                <span class="hint">E.164. Android no siempre lo lee; escríbelo tú.</span>
+              </div>
+              <div class="field">
+                <label for="sim-limit-{{.Sim.ID}}">Límite diario (SMS)</label>
+                <input id="sim-limit-{{.Sim.ID}}" name="daily_limit" type="number" min="1" max="100000" value="{{.Sim.DailyLimit}}" required>
+              </div>
+              <div class="field">
+                <label for="sim-interval-{{.Sim.ID}}">Intervalo mínimo (s)</label>
+                <input id="sim-interval-{{.Sim.ID}}" name="min_interval_seconds" type="number" min="0" max="3600" value="{{.Sim.MinIntervalSeconds}}" required>
+                <span class="hint">Pausa mínima entre SMS de esta línea.</span>
+              </div>
+              <div class="field">
+                <label for="sim-app-{{.Sim.ID}}">App titular</label>
+                <select id="sim-app-{{.Sim.ID}}" name="titular_app_id">
+                  <option value="">Pool compartido</option>
+                  {{range $.Apps}}<option value="{{.ID}}" {{if eq $sv.TitularAppIDValue .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+                </select>
+                <span class="hint">Solo una SIM titular por app; al elegirla se libera la anterior.</span>
+              </div>
+              <div class="field">
+                <label for="sim-saldo-{{.Sim.ID}}">Precio del SMS (saldo)</label>
+                <input id="sim-saldo-{{.Sim.ID}}" name="sms_cost_saldo_override" type="text" inputmode="decimal" value="{{$.TF.MoneyInputPtr .Sim.SMSCostSaldoOverride}}" placeholder="Hereda: {{$.TF.MoneyInput $.Settings.SMSPriceSaldo}}">
+              </div>
+              <div class="field">
+                <label for="sim-cup-{{.Sim.ID}}">Valor de 1 saldo (CUP)</label>
+                <input id="sim-cup-{{.Sim.ID}}" name="saldo_price_cup_override" type="text" inputmode="decimal" value="{{$.TF.MoneyInputPtr .Sim.SaldoPriceCUPOverride}}" placeholder="Hereda: {{$.TF.MoneyInput $.Settings.SaldoPriceCUP}}">
+              </div>
+            </div>
+            <div class="sim-card-foot">
+              <label class="switch">
+                <input type="checkbox" name="is_active" {{if .Sim.IsActive}}checked{{end}}>
+                <span class="switch-track"></span>
+                <span class="switch-label">SIM activa</span>
+              </label>
+              <span class="cost-note">{{$.TF.CUP .EffectiveCUP}} por SMS <span class="muted">· {{$.TF.Saldo .EffectiveSaldo}}</span></span>
+              <button class="btn btn-primary btn-sm" type="submit">Guardar SIM</button>
+            </div>
+          </form>
+        </article>
+        {{end}}
+      {{else}}
+      <div class="empty empty-inline">
+        <h3>Sin SIM reportadas todavía</h3>
+        <p>Cuando el worker se conecte por primera vez aparecerán aquí las dos ranuras del teléfono.</p>
+      </div>
+      {{end}}
+    </section>
+{{end}}
+
+{{define "sims_live_partial"}}{{template "sims_list" .}}{{if .IsPartial}}{{template "chrome_oob" .}}{{end}}{{end}}
+{{define "device_live_partial"}}{{template "device_live" .}}{{if .IsPartial}}{{template "chrome_oob" .}}{{end}}{{end}}
