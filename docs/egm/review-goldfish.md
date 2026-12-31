@@ -43,3 +43,26 @@ verified against the code, fixed, and covered where practical.
   (Note: `MY_PACKAGE_REPLACED`/`BOOT_COMPLETED` background FGS start was not observed
   to auto-start the service on HyperOS during the APK reinstall; opening the app starts
   it immediately. Confirm after a real reboot when the hotspot dependency allows it.)
+
+## Addendum — findings from real-device v1.0.1 rollout (31 Dec 2026)
+
+Two issues surfaced only under real E2E timing and were fixed after the initial review.
+
+| # | Sev | Finding | Resolution |
+|---|---|---|---|
+| A1 | P1 | A `DELIVERED` receipt can reach the server **before** `job_sent` on a slow send (Redmi 8 took ~6 s from start to SENT). `applyDelivery` stored the raw delivery code on the attempt and retried for 2 s while the job was still `queued`, then gave up. When `job_sent` arrived later, `markSent` set the job to `sent` without checking the stored receipt, leaving `send_status:"sent"` and delivery metrics at 2/3 despite raw `DELIVERED -1`. | `markSent` now calls `reconcileStoredDelivery`, which re-reads the attempt's `delivery_result_code` and transitions the job to `delivered` (codes `-1`/`0`) or `failed` with `failure_stage:"delivery"` (any other code). Tests: `TestMarkSentReconcilesEarlyDeliveryReceipt`, `TestMarkSentReconcilesEarlyDeliveryFailure`. Verified in production: after redeploy the worker replay of `otp_23ae9856e32dff51d8589a4c` moved it from `sent` to `delivered`; delivery metrics became 3/3 (100 %). |
+| A2 | P1 | After a reboot the worker did not come back on Android 10 (FBE): `BOOT_COMPLETED` is not delivered until the first unlock, and pairing/queue lived in credential-encrypted storage. Once direct-boot support was added, MIUI 12.5 still rejected the boot broadcast (`BroadcastQueueInjector: Unable to launch app … process is not permitted to auto start`) until the real **Autostart** toggle in SecurityCenter was enabled; `cmd appops set com.opencuotp.worker 10008 allow` alone did not survive a reboot. | Worker 1.0.1: `Prefs` and `JobStore` moved to device-protected storage (pairing auto-migrates from CE storage on first unlock); `WorkerService`, `BootReceiver`, `SmsStatusReceiver` are `directBootAware`; `BootReceiver` handles `LOCKED_BOOT_COMPLETED`. MIUI/HyperOS Autostart was enabled from the Security app UI on both phones. Verified on Redmi 8: reboot at 09:20:33 with `mDreamingLockscreen=true` (never unlocked), `BootReceiver` started the FGS at 09:21:23 and `/healthz` showed `online_devices: 2`. Redmi 15 was not rebooted because it provides the PC hotspot. |
+
+Operational caveats:
+
+- Redmi 15 (HyperOS) has v1.0.1 and «Background autostart» enabled but its boot
+  path was not exercised to avoid dropping the hotspot.
+- Redmi 8 occasionally reboots on its own and has SIM PIN + phone PIN. Direct boot
+  lets the worker reconnect over Wi-Fi before unlock, but a PIN-locked SIM cannot send
+  SMS until the PIN is entered; no further reboots should be issued unattended.
+- `JobStore` after 1.0.1 uses a new device-protected database; the old CE database is
+  abandoned (in-flight/unsent local rows are recovered through server timeouts/replay).
+
+Re-verification: `go test -count=1 ./...` and `go vet ./...` clean; `assembleDebug` and
+`assembleRelease` `BUILD SUCCESSFUL`; `aapt2` shows `versionName=1.0.1`, `versionCode=2`,
+`directBootAware=true` on service/receivers incl. `LOCKED_BOOT_COMPLETED`.
