@@ -65,6 +65,7 @@ func run() error {
 	}
 
 	pm := pool.NewManager(st)
+	pm.SetRetentionDays(cfg.RetentionDays)
 	svc := service.New(st, pm, secret)
 	webSrv, err := web.New(cfg, st, svc, pm, secret)
 	if err != nil {

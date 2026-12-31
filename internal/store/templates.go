@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/Rolandoepdw/open_cuotp/internal/otp"
@@ -20,7 +21,7 @@ type Template struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
-func (s *Store) validateTemplate(ctx context.Context, purpose, name, body string) (string, string, string, error) {
+func (s *Store) validateTemplate(ctx context.Context, appID int64, purpose, name, body string) (string, string, string, error) {
 	purpose = strings.TrimSpace(purpose)
 	name = strings.TrimSpace(name)
 	body = strings.TrimSpace(body)
@@ -34,19 +35,57 @@ func (s *Store) validateTemplate(ctx context.Context, purpose, name, body string
 	if err != nil {
 		return "", "", "", err
 	}
-	if err := otp.ValidateTemplate(body, settings.OTPCodeDigits); err != nil {
+	app, err := s.GetApp(ctx, appID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := otp.ValidateTemplate(body, settings.OTPCodeDigits, settings.EffectiveTTL(&app)/60); err != nil {
 		return "", "", "", err
 	}
 	return purpose, name, body, nil
 }
 
+// validateAllTemplates checks that every template still renders within one
+// GSM-7 segment for its app's effective TTL/digits after a settings or app
+// override change. Runs inside the same transaction as the change.
+func validateAllTemplates(ctx context.Context, q querier, codeDigits, globalTTL int, appID int64) error {
+	qry := `SELECT t.purpose, t.body, COALESCE(t.name, ''), a.name, COALESCE(a.otp_ttl_seconds, ?)
+		FROM sms_templates t JOIN apps a ON a.id = t.app_id`
+	args := []any{globalTTL}
+	if appID > 0 {
+		qry += ` WHERE t.app_id = ?`
+		args = append(args, appID)
+	}
+	rows, err := q.QueryContext(ctx, qry, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var purpose, body, tplName, appName string
+		var ttl int
+		if err := rows.Scan(&purpose, &body, &tplName, &appName, &ttl); err != nil {
+			return err
+		}
+		minutes := ttl / 60
+		if minutes < 1 {
+			minutes = 1
+		}
+		if err := otp.ValidateTemplate(body, codeDigits, minutes); err != nil {
+			label := purpose
+			if tplName != "" {
+				label = tplName + " (" + purpose + ")"
+			}
+			return fmt.Errorf("la plantilla %q de %s quedaría inválida con %d dígitos y TTL %d s: %w", label, appName, codeDigits, ttl, err)
+		}
+	}
+	return rows.Err()
+}
+
 // CreateTemplate validates and inserts a template for an app.
 func (s *Store) CreateTemplate(ctx context.Context, appID int64, purpose, name, body string) (Template, error) {
-	purpose, name, body, err := s.validateTemplate(ctx, purpose, name, body)
+	purpose, name, body, err := s.validateTemplate(ctx, appID, purpose, name, body)
 	if err != nil {
-		return Template{}, err
-	}
-	if _, err := s.GetApp(ctx, appID); err != nil {
 		return Template{}, err
 	}
 	now := s.nowMs()
@@ -108,7 +147,11 @@ func (s *Store) ListTemplatesByApp(ctx context.Context, appID int64) ([]Template
 
 // UpdateTemplate validates and saves an edited template.
 func (s *Store) UpdateTemplate(ctx context.Context, id int64, purpose, name, body string) (Template, error) {
-	purpose, name, body, err := s.validateTemplate(ctx, purpose, name, body)
+	cur, err := s.GetTemplate(ctx, id)
+	if err != nil {
+		return Template{}, err
+	}
+	purpose, name, body, err = s.validateTemplate(ctx, cur.AppID, purpose, name, body)
 	if err != nil {
 		return Template{}, err
 	}

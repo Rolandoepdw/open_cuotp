@@ -28,10 +28,7 @@ type Manager struct {
 	hub *Hub
 	now func() time.Time
 
-	mu           sync.Mutex // guards reservations maps
-	inflightSim  map[int64]int
-	inflightDev  map[int64]int
-	lastReserved map[int64]int64
+	mu sync.Mutex // serializes candidate selection + attempt creation
 
 	waitersMu sync.RWMutex
 	waiters   map[string]*waiter
@@ -42,6 +39,8 @@ type Manager struct {
 	offlineAfter    time.Duration
 	staleCheckEvery time.Duration
 	expireEvery     time.Duration
+	purgeEvery      time.Duration
+	retentionDays   int
 }
 
 // NewManager creates a pool manager with production timing defaults.
@@ -49,9 +48,6 @@ func NewManager(st *store.Store) *Manager {
 	m := &Manager{
 		st:              st,
 		now:             time.Now,
-		inflightSim:     map[int64]int{},
-		inflightDev:     map[int64]int{},
-		lastReserved:    map[int64]int64{},
 		waiters:         map[string]*waiter{},
 		acceptTimeout:   DefaultAcceptTimeout,
 		resultTimeout:   DefaultResultTimeout,
@@ -59,6 +55,8 @@ func NewManager(st *store.Store) *Manager {
 		offlineAfter:    DefaultOfflineAfter,
 		staleCheckEvery: defaultStaleCheckEvery,
 		expireEvery:     defaultExpireEvery,
+		purgeEvery:      6 * time.Hour,
+		retentionDays:   90,
 	}
 	m.hub = newHub(m)
 	return m
@@ -71,15 +69,50 @@ func (m *Manager) SetTimings(acceptTimeout, resultTimeout, dispatchMax time.Dura
 	m.dispatchMax = dispatchMax
 }
 
+// SetRetentionDays configures automatic purge of terminal OTP history older
+// than days (0 disables retention purge).
+func (m *Manager) SetRetentionDays(days int) {
+	if days < 0 {
+		days = 0
+	}
+	m.retentionDays = days
+}
+
+func (m *Manager) purgeOldData(ctx context.Context) {
+	if m.retentionDays <= 0 {
+		return
+	}
+	cutoff := m.now().Add(-time.Duration(m.retentionDays) * 24 * time.Hour).UnixMilli()
+	n, err := m.st.PurgeOldOTPRequests(ctx, cutoff)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			slog.Warn("purge old otp data failed", "err", err)
+		}
+		return
+	}
+	if n > 0 {
+		slog.Info("purged old otp data", "requests", n, "retention_days", m.retentionDays)
+	}
+}
+
 // Hub returns the live connection registry.
 func (m *Manager) Hub() *Hub { return m.hub }
 
 // Run starts background housekeeping until ctx is cancelled.
 func (m *Manager) Run(ctx context.Context) {
+	// Jobs queued before a process restart lost their dispatch goroutine.
+	// Reconcile verified ones, fail pre-commit orphans safely, and keep
+	// committed/started jobs ambiguous for late receipts or expiry.
+	if err := m.st.RecoverOrphanedQueuedJobs(ctx, m.now().UnixMilli()); err != nil && !errors.Is(err, context.Canceled) {
+		slog.Warn("recover orphaned queued jobs failed", "err", err)
+	}
+	m.purgeOldData(ctx)
 	staleTicker := time.NewTicker(m.staleCheckEvery)
 	defer staleTicker.Stop()
 	expireTicker := time.NewTicker(m.expireEvery)
 	defer expireTicker.Stop()
+	purgeTicker := time.NewTicker(m.purgeEvery)
+	defer purgeTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -90,6 +123,8 @@ func (m *Manager) Run(ctx context.Context) {
 			if err := m.st.ExpireStale(ctx, m.now().UnixMilli()); err != nil && !errors.Is(err, context.Canceled) {
 				slog.Warn("expire stale jobs failed", "err", err)
 			}
+		case <-purgeTicker.C:
+			m.purgeOldData(ctx)
 		}
 	}
 }
@@ -161,18 +196,23 @@ func (m *Manager) removeWaiter(attemptID string) {
 }
 
 func (m *Manager) routeWaiter(deviceID int64, attemptID string, msg workerMsg) bool {
-	m.waitersMu.RLock()
+	// Send while holding the same lock that removeWaiter uses. Either the
+	// event is enqueued before the waiter is removed (and the dispatcher will
+	// drain it after removeWaiter), or the waiter is already gone and the
+	// caller routes the event through handleUnrouted. No event can land in an
+	// orphaned channel.
+	m.waitersMu.Lock()
+	defer m.waitersMu.Unlock()
 	w := m.waiters[attemptID]
-	m.waitersMu.RUnlock()
 	if w == nil || w.deviceID != deviceID {
 		return false
 	}
 	select {
 	case w.ch <- msg:
+		return true
 	default:
-		// Waiter channel full: it is stalled; let the caller ignore this event.
+		return false
 	}
-	return true
 }
 
 func (m *Manager) handleMessage(c *client, data []byte) {
@@ -265,6 +305,10 @@ func (m *Manager) pickCandidate(ctx context.Context, appID int64, settings store
 	if err != nil {
 		return nil, err
 	}
+	reservations, err := m.st.AttemptReservations(ctx)
+	if err != nil {
+		return nil, err
+	}
 	byDevice := make(map[int64]store.Device, len(devices))
 	for _, d := range devices {
 		byDevice[d.ID] = d
@@ -279,16 +323,18 @@ func (m *Manager) pickCandidate(ctx context.Context, appID int64, settings store
 		if !ok || dev.Status != "active" || !m.hub.Online(dev.ID) {
 			continue
 		}
-		if m.inflightSim[sim.ID] > 0 || m.inflightDev[dev.ID] >= dev.MaxInflight {
+		// Reservations live in SQLite while the job is queued, so ambiguous
+		// attempts survive reconnects/restarts and cannot be bypassed.
+		if reservations.OpenBySim[sim.ID] > 0 || reservations.OpenByDevice[dev.ID] >= dev.MaxInflight {
 			continue
 		}
 		u := usage[sim.ID]
-		if u.Sent >= sim.DailyLimit {
+		if u.Sent+reservations.OpenBySim[sim.ID] >= sim.DailyLimit {
 			continue
 		}
 		last := u.LastSentAt
-		if lr := m.lastReserved[sim.ID]; lr > last {
-			last = lr
+		if la := reservations.LastAttempt[sim.ID]; la > last {
+			last = la
 		}
 		if sim.MinIntervalSeconds > 0 && last > 0 && nowMs-last < int64(sim.MinIntervalSeconds)*1000 {
 			continue
@@ -322,21 +368,6 @@ func (m *Manager) pickCandidate(ctx context.Context, appID int64, settings store
 		return a.sim.ID < b.sim.ID
 	})
 	return &candidates[0], nil
-}
-
-func (m *Manager) release(simID, deviceID int64) {
-	m.mu.Lock()
-	if n := m.inflightSim[simID]; n <= 1 {
-		delete(m.inflightSim, simID)
-	} else {
-		m.inflightSim[simID] = n - 1
-	}
-	if n := m.inflightDev[deviceID]; n <= 1 {
-		delete(m.inflightDev, deviceID)
-	} else {
-		m.inflightDev[deviceID] = n - 1
-	}
-	m.mu.Unlock()
 }
 
 // --- Dispatch ----------------------------------------------------------------
@@ -383,16 +414,18 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 			return Outcome{Status: OutcomeFailed, FailureCode: "sending_disabled"}
 		}
 
+		// Pick and create the attempt under the same lock so concurrent
+		// dispatches cannot select the same SIM/device before the DB row exists.
 		m.mu.Lock()
 		cand, err := m.pickCandidate(ctx, req.AppID, settings, excluded)
+		var attempt *store.SMSAttempt
 		if err == nil && cand != nil {
-			m.inflightSim[cand.sim.ID]++
-			m.inflightDev[cand.device.ID]++
-			m.lastReserved[cand.sim.ID] = nowMs
+			attempt = &store.SMSAttempt{JobID: req.JobID, SimID: cand.sim.ID, DeviceID: cand.device.ID}
+			err = m.st.CreateAttempt(ctx, attempt)
 		}
 		m.mu.Unlock()
 		if err != nil {
-			slog.Error("dispatch pick candidate failed", "job_id", req.JobID, "err", err)
+			slog.Error("dispatch prepare attempt failed", "job_id", req.JobID, "err", err)
 			m.failDispatch(ctx, req.JobID, "internal_error")
 			return Outcome{Status: OutcomeFailed, FailureCode: "internal_error"}
 		}
@@ -406,13 +439,6 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 		}
 
 		simID, devID := cand.sim.ID, cand.device.ID
-		attempt := &store.SMSAttempt{JobID: req.JobID, SimID: simID, DeviceID: devID}
-		if err := m.st.CreateAttempt(ctx, attempt); err != nil {
-			m.release(simID, devID)
-			slog.Error("create attempt failed", "job_id", req.JobID, "err", err)
-			m.failDispatch(ctx, req.JobID, "internal_error")
-			return Outcome{Status: OutcomeFailed, FailureCode: "internal_error"}
-		}
 		wch := m.addWaiter(attempt.ID, devID)
 
 		offer := jobOfferMsg{
@@ -422,7 +448,6 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 		if !m.hub.Send(devID, offer) {
 			m.removeWaiter(attempt.ID)
 			_, _ = m.st.MarkAttemptFailed(ctx, attempt.ID, "device_disconnected", m.now().UnixMilli())
-			m.release(simID, devID)
 			excluded[simID] = true
 			lastFail = "device_disconnected"
 			continue
@@ -451,7 +476,6 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 		if !accepted {
 			m.removeWaiter(attempt.ID)
 			_, _ = m.st.MarkAttemptFailed(ctx, attempt.ID, failCode, m.now().UnixMilli())
-			m.release(simID, devID)
 			excluded[simID] = true
 			lastFail = failCode
 			continue
@@ -462,7 +486,6 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 		if req.ExpiresAt > 0 && nowMs >= req.ExpiresAt-250 {
 			m.removeWaiter(attempt.ID)
 			_, _ = m.st.MarkAttemptFailed(ctx, attempt.ID, "expired", nowMs)
-			m.release(simID, devID)
 			m.failDispatch(ctx, req.JobID, "expired")
 			return Outcome{Status: OutcomeFailed, FailureCode: "expired"}
 		}
@@ -472,7 +495,6 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 			// The commit was never queued: the worker will not send. Safe failover.
 			m.removeWaiter(attempt.ID)
 			_, _ = m.st.MarkAttemptFailed(ctx, attempt.ID, "device_disconnected", m.now().UnixMilli())
-			m.release(simID, devID)
 			excluded[simID] = true
 			lastFail = "device_disconnected"
 			continue
@@ -497,7 +519,14 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 						sentCode = *msg.ResultCode
 					}
 				case TypeJobFailed:
-					failCode = cleanReason(msg.Reason, "send_failed")
+					code := cleanReason(msg.Reason, "send_failed")
+					if code == "interrupted" {
+						// Ambiguous send: never treat as a definitive failure or
+						// fail over; wait for a late receipt or controlled expiry.
+						ambiguous = true
+					} else {
+						failCode = code
+					}
 				case TypeDisconnected:
 					ambiguous = true
 				}
@@ -511,22 +540,21 @@ func (m *Manager) dispatch(ctx context.Context, req DispatchRequest) Outcome {
 			if err := m.markSent(ctx, attempt.ID, sentCode); err != nil {
 				slog.Error("mark sent failed", "attempt_id", attempt.ID, "err", err)
 			}
-			m.release(simID, devID)
 			return Outcome{Status: OutcomeSent}
 		}
 		if failCode != "" {
+			// After commit there is no failover: the SMS may have reached the
+			// radio even when SENT failed. Mark the attempt and the OTP failed
+			// terminally for this request; the client must request a new OTP.
 			_, _ = m.st.MarkAttemptFailed(ctx, attempt.ID, failCode, m.now().UnixMilli())
-			m.release(simID, devID)
-			excluded[simID] = true
-			lastFail = failCode
-			continue
+			m.failDispatch(ctx, req.JobID, failCode)
+			return Outcome{Status: OutcomeFailed, FailureCode: failCode}
 		}
 		// Ambiguous result (e.g. timer or disconnect won the select while a
 		// terminal event was already buffered). Drain the buffer so a result
-		// that did arrive is not lost; otherwise leave the job queued for the
-		// worker's replay or the expiry cleanup.
+		// that did arrive is not lost; otherwise leave the job queued (with its
+		// attempt reservation held in SQLite) for a late receipt or expiry.
 		lateSent, lateFail := m.drainBufferedEvents(devID, wch)
-		m.release(simID, devID)
 		if lateSent {
 			return Outcome{Status: OutcomeSent}
 		}
@@ -550,7 +578,10 @@ func (m *Manager) drainBufferedEvents(deviceID int64, ch chan workerMsg) (lateSe
 				lateSent = true
 			}
 			if msg.Type == TypeJobFailed {
-				lateFail = cleanReason(msg.Reason, "send_failed")
+				code := cleanReason(msg.Reason, "send_failed")
+				if code != "interrupted" {
+					lateFail = code
+				}
 			}
 			m.handleUnrouted(deviceID, msg)
 		default:
@@ -590,25 +621,29 @@ func (m *Manager) markSent(ctx context.Context, attemptID string, resultCode int
 	if err != nil {
 		return err
 	}
-	if j.Status != "queued" {
-		return nil
-	}
-	settings, err := m.st.GetSettings(ctx)
-	if err != nil {
-		return err
-	}
-	sim, err := m.st.GetSim(ctx, a.SimID)
-	if err != nil {
-		return err
-	}
-	titularID, err := m.st.TitularSimIDForApp(ctx, j.AppID)
-	if err != nil {
-		return err
-	}
-	isFallback := titularID != 0 && titularID != sim.ID
-	costSaldo, costCUP := store.EffectiveSMSCost(settings, sim)
-	if _, err := m.st.MarkJobSent(ctx, j.ID, a.SimID, a.DeviceID, isFallback, costSaldo, costCUP, now); err != nil {
-		return err
+	// Only compute/snapshot cost when the job can still transition to sent
+	// (queued, or failed-dispatch-expired awaiting a late SENT). Other
+	// terminal states only need delivery reconciliation.
+	canSend := j.Status == "queued" || (j.Status == "failed" && j.FailureStage != nil && *j.FailureStage == "dispatch" &&
+		j.SentAt == nil && j.FailureCode != nil && (*j.FailureCode == "expired" || *j.FailureCode == "interrupted" || *j.FailureCode == "dispatch_timeout"))
+	if canSend {
+		settings, err := m.st.GetSettings(ctx)
+		if err != nil {
+			return err
+		}
+		sim, err := m.st.GetSim(ctx, a.SimID)
+		if err != nil {
+			return err
+		}
+		titularID, err := m.st.TitularSimIDForApp(ctx, j.AppID)
+		if err != nil {
+			return err
+		}
+		isFallback := titularID != 0 && titularID != sim.ID
+		costSaldo, costCUP := store.EffectiveSMSCost(settings, sim)
+		if _, err := m.st.MarkJobSent(ctx, j.ID, a.SimID, a.DeviceID, isFallback, costSaldo, costCUP, now); err != nil {
+			return err
+		}
 	}
 	return m.reconcileStoredDelivery(ctx, j.ID, attemptID)
 }
@@ -658,6 +693,11 @@ func (m *Manager) handleUnrouted(deviceID int64, msg workerMsg) {
 		}
 	case TypeJobFailed:
 		code := cleanReason(msg.Reason, "send_failed")
+		if code == "interrupted" {
+			// Ambiguous post-commit failure: leave the attempt/job open for a
+			// late SENT/DELIVERED or controlled expiry (no failover).
+			return
+		}
 		if changed, _ := m.st.MarkAttemptFailed(ctx, msg.AttemptID, code, now); changed {
 			j, err := m.st.GetJob(ctx, a.JobID)
 			if err == nil && j.Status == "queued" {

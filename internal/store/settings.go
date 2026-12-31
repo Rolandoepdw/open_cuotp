@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -60,11 +61,15 @@ func ValidateSettings(in *Settings) error {
 		}
 	}
 	in.AllowedPrefixes = strings.Join(prefixes, ",")
+	in.Timezone = strings.TrimSpace(in.Timezone)
+	if in.Timezone == "" {
+		return errors.New("la zona horaria es obligatoria")
+	}
 	if _, err := time.LoadLocation(in.Timezone); err != nil {
 		return errors.New("zona horaria inválida")
 	}
-	if in.OTPTTLSeconds < 30 || in.OTPTTLSeconds > 3600 {
-		return errors.New("el TTL del OTP debe estar entre 30 y 3600 segundos")
+	if !ValidTTLSeconds(in.OTPTTLSeconds) {
+		return errors.New("el TTL del OTP debe estar entre 60 y 3600 segundos y ser múltiplo de 60")
 	}
 	if in.OTPCodeDigits < 4 || in.OTPCodeDigits > 8 {
 		return errors.New("la longitud del código debe estar entre 4 y 8 dígitos")
@@ -97,6 +102,12 @@ func validMoney(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
 }
 
+// ValidTTLSeconds accepts whole-minute TTLs so the {minutes} placeholder is
+// exact and never overstates (or understates) the code lifetime in the SMS.
+func ValidTTLSeconds(seconds int) bool {
+	return seconds >= 60 && seconds <= 3600 && seconds%60 == 0
+}
+
 // RoundMoney rounds to 4 decimals for stable storage and display.
 func RoundMoney(v float64) float64 {
 	return math.Round(v*10000) / 10000
@@ -127,7 +138,8 @@ func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	return out, nil
 }
 
-// UpdateSettings validates and saves the global settings row.
+// UpdateSettings validates and saves the global settings row. Changes to
+// digits/TTL are rejected if they would invalidate any existing template.
 func (s *Store) UpdateSettings(ctx context.Context, in Settings) (Settings, error) {
 	if err := ValidateSettings(&in); err != nil {
 		return Settings{}, err
@@ -135,22 +147,27 @@ func (s *Store) UpdateSettings(ctx context.Context, in Settings) (Settings, erro
 	in.SMSPriceSaldo = RoundMoney(in.SMSPriceSaldo)
 	in.SaldoPriceCUP = RoundMoney(in.SaldoPriceCUP)
 	in.GlobalDailyBudgetCUP = RoundMoney(in.GlobalDailyBudgetCUP)
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE settings SET
-		  sending_enabled = ?, allowed_prefixes = ?, timezone = ?,
-		  otp_ttl_seconds = ?, otp_code_digits = ?, otp_max_attempts = ?,
-		  resend_cooldown_seconds = ?, max_otp_per_recipient_per_day = ?,
-		  global_daily_sms_limit = ?, global_daily_budget_cup = ?,
-		  sms_price_saldo = ?, saldo_price_cup = ?,
-		  allow_cross_app_fallback = ?, updated_at = ?
-		WHERE id = 1`,
-		boolInt(in.SendingEnabled), in.AllowedPrefixes, in.Timezone,
-		in.OTPTTLSeconds, in.OTPCodeDigits, in.OTPMaxAttempts,
-		in.ResendCooldownSeconds, in.MaxOTPPerRecipientPerDay,
-		in.GlobalDailySMSLimit, in.GlobalDailyBudgetCUP,
-		in.SMSPriceSaldo, in.SaldoPriceCUP,
-		boolInt(in.AllowCrossAppFallback), s.nowMs(),
-	)
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE settings SET
+			  sending_enabled = ?, allowed_prefixes = ?, timezone = ?,
+			  otp_ttl_seconds = ?, otp_code_digits = ?, otp_max_attempts = ?,
+			  resend_cooldown_seconds = ?, max_otp_per_recipient_per_day = ?,
+			  global_daily_sms_limit = ?, global_daily_budget_cup = ?,
+			  sms_price_saldo = ?, saldo_price_cup = ?,
+			  allow_cross_app_fallback = ?, updated_at = ?
+			WHERE id = 1`,
+			boolInt(in.SendingEnabled), in.AllowedPrefixes, in.Timezone,
+			in.OTPTTLSeconds, in.OTPCodeDigits, in.OTPMaxAttempts,
+			in.ResendCooldownSeconds, in.MaxOTPPerRecipientPerDay,
+			in.GlobalDailySMSLimit, in.GlobalDailyBudgetCUP,
+			in.SMSPriceSaldo, in.SaldoPriceCUP,
+			boolInt(in.AllowCrossAppFallback), s.nowMs())
+		if err != nil {
+			return err
+		}
+		return validateAllTemplates(ctx, tx, in.OTPCodeDigits, in.OTPTTLSeconds, 0)
+	})
 	if err != nil {
 		return Settings{}, err
 	}
@@ -180,12 +197,55 @@ func (s Settings) EffectiveMaxAttempts(app *App) int {
 	return s.OTPMaxAttempts
 }
 
+// LocalDayStart returns the first instant of the requested local calendar day.
+// In zones where DST starts at midnight (America/Havana) 00:00 does not exist
+// and time.Date normalizes to the previous day; this walks forward to the
+// first valid instant of the requested date instead.
+func LocalDayStart(year int, month time.Month, day int, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.UTC
+	}
+	start := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	y, m, d := start.Date()
+	if y == year && m == month && d == day {
+		return start
+	}
+	probe := start
+	for i := 0; i < 24*60; i++ {
+		probe = probe.Add(time.Minute)
+		py, pm, pd := probe.Date()
+		if py == year && pm == month && pd == day {
+			return probe
+		}
+	}
+	return start
+}
+
+// DayBoundsForDate returns [start, end) in UTC milliseconds for one local
+// calendar date, handling DST transitions (23 h, 25 h, or skipped midnight).
+func DayBoundsForDate(year int, month time.Month, day int, loc *time.Location) (startMs, endMs int64) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	start := LocalDayStart(year, month, day, loc)
+	noon := time.Date(year, month, day, 12, 0, 0, 0, loc)
+	next := noon.AddDate(0, 0, 1)
+	end := LocalDayStart(next.Year(), next.Month(), next.Day(), loc)
+	return start.UnixMilli(), end.UnixMilli()
+}
+
+// CalendarDaysInclusive counts calendar dates between from and to regardless
+// of DST offsets (a 23-hour spring-forward day still counts as one day).
+func CalendarDaysInclusive(from, to time.Time) int {
+	f := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC)
+	t := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC)
+	return int(t.Sub(f).Hours()/24) + 1
+}
+
 // DayBounds returns the UTC millisecond bounds of the local calendar day that
 // contains t in the settings timezone.
 func (s Settings) DayBounds(t time.Time) (startMs, endMs int64) {
 	loc := s.Location()
 	local := t.In(loc)
-	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-	end := start.AddDate(0, 0, 1)
-	return start.UnixMilli(), end.UnixMilli()
+	return DayBoundsForDate(local.Year(), local.Month(), local.Day(), loc)
 }

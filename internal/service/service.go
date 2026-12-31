@@ -126,11 +126,11 @@ func (s *Service) Send(ctx context.Context, in SendInput) (SendResult, *Error) {
 	if err != nil {
 		return SendResult{}, errBad("invalid_phone", "teléfono inválido; usa formato E.164 (+5355550000)")
 	}
-	if !otp.AllowedByPrefixes(phone, settings.PrefixList()) {
-		return SendResult{}, errBad("disallowed_prefix", "prefijo no permitido; permitidos: "+settings.AllowedPrefixes)
-	}
 	reqHash := fingerprint(phone, purpose)
 
+	// Idempotency replay happens after syntactic validation but before mutable
+	// policy checks (allowed_prefixes, cooldown, quotas): a later admin change
+	// must not break a previously accepted Idempotency-Key.
 	if res, e := s.replayIfExists(ctx, app.ID, in.IdempotencyKey, reqHash, s.now()); res != nil || e != nil {
 		return derefResult(res), e
 	}
@@ -150,6 +150,9 @@ func (s *Service) Send(ctx context.Context, in SendInput) (SendResult, *Error) {
 	settings, err = s.st.GetSettings(ctx)
 	if err != nil {
 		return SendResult{}, internalErr(err)
+	}
+	if !otp.AllowedByPrefixes(phone, settings.PrefixList()) {
+		return SendResult{}, errBad("disallowed_prefix", "prefijo no permitido; permitidos: "+settings.AllowedPrefixes)
 	}
 	if !settings.SendingEnabled {
 		return SendResult{}, &Error{Status: 503, Code: "sending_disabled", Message: "el envío está desactivado en el panel de control"}
@@ -220,7 +223,7 @@ func (s *Service) Send(ctx context.Context, in SendInput) (SendResult, *Error) {
 		return SendResult{}, &Error{Status: 429, Code: "global_daily_limit", Message: "se alcanzó el límite diario global de SMS"}
 	}
 	if app.DailyBudgetCUP > 0 || settings.GlobalDailyBudgetCUP > 0 {
-		maxCost, err := s.st.MaxEffectiveSMSCost(ctx, settings)
+		maxCost, err := s.st.MaxEffectiveSMSCostForApp(ctx, settings, app.ID)
 		if err != nil {
 			return SendResult{}, internalErr(err)
 		}
@@ -245,7 +248,8 @@ func (s *Service) Send(ctx context.Context, in SendInput) (SendResult, *Error) {
 	if err != nil {
 		return SendResult{}, internalErr(err)
 	}
-	minutes := (ttl + 59) / 60
+	// TTL is validated as whole minutes, so the {minutes} text is exact.
+	minutes := ttl / 60
 	body, err := otp.RenderTemplate(tpl.Body, code, minutes)
 	if err != nil {
 		return SendResult{}, &Error{Status: 500, Code: "template_invalid", Message: "la plantilla no produce un SMS válido: " + err.Error()}
@@ -299,12 +303,12 @@ func (s *Service) Send(ctx context.Context, in SendInput) (SendResult, *Error) {
 			return SendResult{RequestID: otpID, Status: "pending", ExpiresInSeconds: secondsUntil(expiresAt, s.now().UnixMilli())}, nil
 		default:
 			if out.FailureCode == "no_device" {
-				return SendResult{}, &Error{Status: 503, Code: "no_device", FailureCode: out.FailureCode, Message: "no hay teléfonos disponibles para enviar"}
+				return SendResult{}, &Error{Status: 503, Code: "no_device", FailureCode: out.FailureCode, Message: "no hay teléfonos disponibles para enviar; usa una nueva Idempotency-Key para reintentar"}
 			}
 			if out.FailureCode == "sending_disabled" {
-				return SendResult{}, &Error{Status: 503, Code: "sending_disabled", FailureCode: out.FailureCode, Message: "el envío fue desactivado en el panel"}
+				return SendResult{}, &Error{Status: 503, Code: "sending_disabled", FailureCode: out.FailureCode, Message: "el envío fue desactivado en el panel; usa una nueva Idempotency-Key para reintentar"}
 			}
-			return SendResult{}, &Error{Status: 502, Code: "send_failed", FailureCode: out.FailureCode, Message: "no se pudo enviar el SMS (" + out.FailureCode + ")"}
+			return SendResult{}, &Error{Status: 502, Code: "send_failed", FailureCode: out.FailureCode, Message: "no se pudo enviar el SMS (" + out.FailureCode + "); usa una nueva Idempotency-Key para reintentar"}
 		}
 	case <-timer.C:
 		return SendResult{RequestID: otpID, Status: "pending", ExpiresInSeconds: secondsUntil(expiresAt, s.now().UnixMilli())}, nil
@@ -346,10 +350,10 @@ func (s *Service) replayIfExists(ctx context.Context, appID int64, key, reqHash 
 				fc = *j.FailureCode
 			}
 			if fc == "no_device" {
-				return nil, &Error{Status: 503, Code: "no_device", FailureCode: fc, Message: "no hay teléfonos disponibles para enviar"}
+				return nil, &Error{Status: 503, Code: "no_device", FailureCode: fc, Message: "no hay teléfonos disponibles para enviar; usa una nueva Idempotency-Key para reintentar"}
 			}
 			if fc == "sending_disabled" {
-				return nil, &Error{Status: 503, Code: "sending_disabled", FailureCode: fc, Message: "el envío fue desactivado en el panel"}
+				return nil, &Error{Status: 503, Code: "sending_disabled", FailureCode: fc, Message: "el envío fue desactivado en el panel; usa una nueva Idempotency-Key para reintentar"}
 			}
 			return nil, &Error{Status: 502, Code: "send_failed", FailureCode: fc, Message: "el envío falló (" + fc + "); usa una nueva Idempotency-Key para reintentar"}
 		}
@@ -416,6 +420,9 @@ func (s *Service) Verify(ctx context.Context, in VerifyInput) (VerifyResult, *Er
 			return VerifyResult{}, internalErr(err)
 		}
 		if changed {
+			// If the SMS was sent but its SENT event was lost, verifying the code
+			// proves delivery; reconcile the still-queued job/cost immediately.
+			_ = s.st.ReconcileVerifiedQueuedJobs(ctx, nowMs)
 			return VerifyResult{Verified: true, RequestID: o.ID}, nil
 		}
 		cur, err := s.st.GetOTPRequest(ctx, o.ID)

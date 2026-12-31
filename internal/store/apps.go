@@ -30,8 +30,8 @@ func ValidateAppOverrides(a App) error {
 	if strings.TrimSpace(a.Name) == "" || len(a.Name) > 80 {
 		return errors.New("el nombre de la app es obligatorio (máx. 80 caracteres)")
 	}
-	if a.OTPTTLSeconds != nil && (*a.OTPTTLSeconds < 30 || *a.OTPTTLSeconds > 3600) {
-		return errors.New("el TTL de la app debe estar entre 30 y 3600 segundos")
+	if a.OTPTTLSeconds != nil && !ValidTTLSeconds(*a.OTPTTLSeconds) {
+		return errors.New("el TTL de la app debe estar entre 60 y 3600 segundos y ser múltiplo de 60")
 	}
 	if a.OTPMaxAttempts != nil && (*a.OTPMaxAttempts < 1 || *a.OTPMaxAttempts > 20) {
 		return errors.New("los intentos de la app deben estar entre 1 y 20")
@@ -139,16 +139,26 @@ func (s *Store) UpdateApp(ctx context.Context, a App) (App, error) {
 	if a.OTPMaxAttempts != nil {
 		attempts = *a.OTPMaxAttempts
 	}
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE apps SET name = ?, is_active = ?, otp_ttl_seconds = ?, otp_max_attempts = ?,
-		  daily_sms_limit = ?, daily_budget_cup = ?, updated_at = ?
-		WHERE id = ?`,
-		a.Name, boolInt(a.IsActive), ttl, attempts, a.DailySMSLimit, a.DailyBudgetCUP, s.nowMs(), a.ID)
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE apps SET name = ?, is_active = ?, otp_ttl_seconds = ?, otp_max_attempts = ?,
+			  daily_sms_limit = ?, daily_budget_cup = ?, updated_at = ?
+			WHERE id = ?`,
+			a.Name, boolInt(a.IsActive), ttl, attempts, a.DailySMSLimit, a.DailyBudgetCUP, s.nowMs(), a.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		var digits, globalTTL int
+		if err := tx.QueryRowContext(ctx, `SELECT otp_code_digits, otp_ttl_seconds FROM settings WHERE id = 1`).Scan(&digits, &globalTTL); err != nil {
+			return err
+		}
+		return validateAllTemplates(ctx, tx, digits, globalTTL, a.ID)
+	})
 	if err != nil {
 		return App{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return App{}, ErrNotFound
 	}
 	return s.GetApp(ctx, a.ID)
 }

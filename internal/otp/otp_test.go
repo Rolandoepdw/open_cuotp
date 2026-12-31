@@ -96,7 +96,7 @@ func TestPrefixesAndMasking(t *testing.T) {
 
 func TestTemplateValidationAndRendering(t *testing.T) {
 	valid := "OpenCuOTP: tu codigo es {code}. Vence en {minutes} min."
-	if err := ValidateTemplate(valid, 6); err != nil {
+	if err := ValidateTemplate(valid, 6, 5); err != nil {
 		t.Fatalf("valid template rejected: %v", err)
 	}
 	rendered, err := RenderTemplate(valid, "482910", 5)
@@ -115,12 +115,12 @@ func TestTemplateValidationAndRendering(t *testing.T) {
 		strings.Repeat("x", 160) + "{code}",
 	}
 	for _, body := range bad {
-		if err := ValidateTemplate(body, 6); err == nil {
+		if err := ValidateTemplate(body, 6, 5); err == nil {
 			t.Fatalf("template should be rejected: %q", body)
 		}
 	}
 	// Unknown placeholder must be rejected even when rendered sample would hide it.
-	if err := ValidateTemplate("Codigo {code} {unknown}", 6); err == nil {
+	if err := ValidateTemplate("Codigo {code} {unknown}", 6, 5); err == nil {
 		t.Fatal("unknown placeholder should be rejected")
 	}
 	// GSM-7 extended/accents not allowed in single-segment templates.
@@ -129,11 +129,11 @@ func TestTemplateValidationAndRendering(t *testing.T) {
 	}
 	// A 160-char ASCII body with a 6-digit code fits exactly.
 	body := strings.Repeat("a", 154) + "{code}"
-	if err := ValidateTemplate(body, 6); err != nil {
+	if err := ValidateTemplate(body, 6, 5); err != nil {
 		t.Fatalf("160-char template should fit: %v", err)
 	}
 	body161 := strings.Repeat("a", 155) + "{code}"
-	if err := ValidateTemplate(body161, 6); err == nil {
+	if err := ValidateTemplate(body161, 6, 5); err == nil {
 		t.Fatal("161-char rendered SMS should be rejected")
 	}
 }

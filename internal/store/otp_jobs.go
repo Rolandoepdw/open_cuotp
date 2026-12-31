@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 )
 
 // OTPRequest is a verification session.
@@ -403,11 +404,13 @@ func (s *Store) MarkAttemptFailed(ctx context.Context, attemptID, code string, n
 	return n > 0, nil
 }
 
-// MarkAttemptSent records SENT OK with the raw result code. Idempotent.
+// MarkAttemptSent records SENT OK with the raw result code. A late SENT can
+// reconcile an attempt previously closed by expiry; repeating it once already
+// sent is a no-op.
 func (s *Store) MarkAttemptSent(ctx context.Context, attemptID string, sentResultCode int, now int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE sms_attempts SET status = 'sent', sent_result_code = ?,
+	res, err := s.db.ExecContext(ctx, `UPDATE sms_attempts SET status = 'sent', sent_result_code = ?, error_code = NULL,
 		started_at = COALESCE(started_at, ?), finished_at = ?
-		WHERE id = ? AND status NOT IN ('sent', 'failed')`, sentResultCode, now, now, attemptID)
+		WHERE id = ? AND status != 'sent'`, sentResultCode, now, now, attemptID)
 	if err != nil {
 		return false, err
 	}
@@ -422,15 +425,18 @@ func (s *Store) SetAttemptDeliveryResult(ctx context.Context, attemptID string, 
 }
 
 // MarkJobSent records a successful SENT, snapshots cost and clears the OTP
-// ciphertext. Returns false when the job was already sent/failed (idempotent).
+// ciphertext. A late SENT can also reconcile a job that expired while its
+// committed attempt was still ambiguous. Returns false when the job is
+// already sent/delivered, failed definitively, or otherwise terminal.
 func (s *Store) MarkJobSent(ctx context.Context, jobID string, simID, deviceID int64, isFallback bool,
 	costSaldo, costCUP float64, now int64) (bool, error) {
 	var changed bool
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE sms_jobs SET status = 'sent', sim_id = ?, device_id = ?,
 			is_fallback = ?, cost_saldo = ?, cost_cup = ?, sent_at = ?, failure_stage = NULL, failure_code = NULL,
-			updated_at = ?
-			WHERE id = ? AND status = 'queued'`,
+			failed_at = NULL, updated_at = ?
+			WHERE id = ? AND (status = 'queued' OR (status = 'failed' AND failure_stage = 'dispatch'
+				AND sent_at IS NULL AND failure_code IN ('expired', 'interrupted', 'dispatch_timeout')))`,
 			simID, deviceID, boolInt(isFallback), costSaldo, costCUP, now, now, jobID)
 		if err != nil {
 			return err
@@ -494,53 +500,318 @@ func (s *Store) MarkJobDeliveryFailed(ctx context.Context, jobID, code string, n
 	return n > 0, nil
 }
 
-// ExpireStale expires pending OTPs past their deadline, fails queued jobs for
-// them, and closes open attempts. Safe to run periodically.
+// AmbiguousAttemptGraceMs is how long a queued job with a committed/started
+// attempt may stay unresolved after the OTP expires before expiry closes it.
+// This gives late SENT/DELIVERED receipts time to reconcile without converting
+// an ambiguous send into a definitive dispatch failure immediately.
+const AmbiguousAttemptGraceMs int64 = 10 * 60 * 1000
+
+func deliveryCodeOK(code int) bool { return code == -1 || code == 0 }
+
+// reconcileVerifiedQueuedTx reconciles jobs whose OTP is already verified but
+// whose SMS job is still queued (the worker sent the SMS and the user verified
+// the code, but the SENT event was lost). The winning committed/started attempt
+// proves the SMS was sent; snapshot its SIM/device and cost so the job becomes
+// sent/delivered instead of later failing as expired.
+func (s *Store) reconcileVerifiedQueuedTx(ctx context.Context, tx *sql.Tx, now int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT j.id, j.app_id, a.id, a.sim_id, a.device_id, a.delivery_result_code
+		FROM sms_jobs j
+		JOIN otp_requests o ON o.id = j.otp_request_id
+		JOIN sms_attempts a ON a.id = (
+			SELECT a2.id FROM sms_attempts a2
+			WHERE a2.job_id = j.id AND a2.status IN ('committed','started')
+			ORDER BY a2.attempt_no DESC LIMIT 1
+		)
+		WHERE j.status = 'queued' AND o.status = 'verified'`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		jobID, attemptID    string
+		appID, simID, devID int64
+		deliveryCode        sql.NullInt64
+	}
+	var todo []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.jobID, &r.appID, &r.attemptID, &r.simID, &r.devID, &r.deliveryCode); err != nil {
+			rows.Close()
+			return err
+		}
+		todo = append(todo, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(todo) == 0 {
+		return nil
+	}
+	var priceSaldo, priceCUP float64
+	if err := tx.QueryRowContext(ctx, `SELECT sms_price_saldo, saldo_price_cup FROM settings WHERE id = 1`).Scan(&priceSaldo, &priceCUP); err != nil {
+		return err
+	}
+	for _, r := range todo {
+		var ovSaldo, ovCUP sql.NullFloat64
+		if err := tx.QueryRowContext(ctx, `SELECT sms_cost_saldo_override, saldo_price_cup_override FROM sims WHERE id = ?`, r.simID).Scan(&ovSaldo, &ovCUP); err != nil {
+			return err
+		}
+		costSaldo := priceSaldo
+		if ovSaldo.Valid {
+			costSaldo = ovSaldo.Float64
+		}
+		saldoCUP := priceCUP
+		if ovCUP.Valid {
+			saldoCUP = ovCUP.Float64
+		}
+		costSaldo = RoundMoney(costSaldo)
+		costCUP := RoundMoney(costSaldo * saldoCUP)
+		var titularID int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT id FROM sims WHERE titular_app_id = ?), 0)`, r.appID).Scan(&titularID); err != nil {
+			return err
+		}
+		isFallback := titularID != 0 && titularID != r.simID
+		if r.deliveryCode.Valid {
+			code := int(r.deliveryCode.Int64)
+			if !deliveryCodeOK(code) {
+				if _, err := tx.ExecContext(ctx, `UPDATE sms_jobs SET status = 'failed', sim_id = ?, device_id = ?,
+					is_fallback = ?, cost_saldo = ?, cost_cup = ?, sent_at = COALESCE(sent_at, ?), delivered_at = NULL,
+					failure_stage = 'delivery', failure_code = ?, failed_at = ?, updated_at = ?
+					WHERE id = ? AND status = 'queued'`,
+					r.simID, r.devID, boolInt(isFallback), costSaldo, costCUP, now, "delivery_failed_"+strconv.Itoa(code), now, now, r.jobID); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, `UPDATE sms_jobs SET status = 'delivered', sim_id = ?, device_id = ?,
+					is_fallback = ?, cost_saldo = ?, cost_cup = ?, sent_at = COALESCE(sent_at, ?), delivered_at = ?,
+					failure_stage = NULL, failure_code = NULL, failed_at = NULL, updated_at = ?
+					WHERE id = ? AND status = 'queued'`,
+					r.simID, r.devID, boolInt(isFallback), costSaldo, costCUP, now, now, now, r.jobID); err != nil {
+					return err
+				}
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE sms_jobs SET status = 'sent', sim_id = ?, device_id = ?,
+				is_fallback = ?, cost_saldo = ?, cost_cup = ?, sent_at = COALESCE(sent_at, ?), delivered_at = NULL,
+				failure_stage = NULL, failure_code = NULL, failed_at = NULL, updated_at = ?
+				WHERE id = ? AND status = 'queued'`,
+				r.simID, r.devID, boolInt(isFallback), costSaldo, costCUP, now, now, r.jobID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sms_attempts SET status = 'sent', started_at = COALESCE(started_at, ?),
+			finished_at = ?, error_code = NULL WHERE id = ? AND status IN ('committed','started')`, now, now, r.attemptID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReconcileVerifiedQueuedJobs reconciles verified OTP requests whose SMS job
+// is still queued. Service uses it right after a successful verification.
+func (s *Store) ReconcileVerifiedQueuedJobs(ctx context.Context, now int64) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		return s.reconcileVerifiedQueuedTx(ctx, tx, now)
+	})
+}
+
+// ExpireStale expires pending OTPs past their deadline and closes queued jobs
+// that never reached the commit-safe ambiguous state. A job whose OTP is
+// already verified is reconciled as sent/delivered. A queued job with a
+// committed/started attempt is ambiguous: it is left open for
+// AmbiguousAttemptGraceMs so a late SENT/DELIVERED can reconcile it; after the
+// grace it fails as expired, but a still-later SENT may reconcile via
+// MarkJobSent.
 func (s *Store) ExpireStale(ctx context.Context, now int64) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		// Open attempts of jobs whose OTP already expired become failed.
+		if err := s.reconcileVerifiedQueuedTx(ctx, tx, now); err != nil {
+			return err
+		}
+		// Pending OTPs past deadline: single deterministic terminal state (expired).
+		if _, err := tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'expired', code_ciphertext = NULL, updated_at = ?
+			WHERE status = 'pending' AND expires_at <= ?`, now, now); err != nil {
+			return err
+		}
+		// Offered/accepted attempts never reached a queued commit: safe to close.
 		if _, err := tx.ExecContext(ctx, `UPDATE sms_attempts SET status = 'failed', error_code = 'expired', finished_at = ?
-			WHERE status IN ('offered','accepted','committed','started')
+			WHERE status IN ('offered','accepted')
 			  AND job_id IN (SELECT j.id FROM sms_jobs j JOIN otp_requests o ON o.id = j.otp_request_id
 			                 WHERE j.status = 'queued' AND o.expires_at <= ?)`, now, now); err != nil {
+			return err
+		}
+		// Queued jobs without a committed/started attempt are not ambiguous.
+		if _, err := tx.ExecContext(ctx, `UPDATE sms_jobs SET status = 'failed', failure_stage = 'dispatch',
+			failure_code = 'expired', failed_at = ?, updated_at = ?
+			WHERE status = 'queued'
+			  AND otp_request_id IN (SELECT id FROM otp_requests WHERE expires_at <= ?)
+			  AND NOT EXISTS (SELECT 1 FROM sms_attempts a WHERE a.job_id = sms_jobs.id AND a.status IN ('committed','started'))`,
+			now, now, now); err != nil {
+			return err
+		}
+		// Ambiguous committed/started jobs get a grace window after expiry.
+		graceCutoff := now - AmbiguousAttemptGraceMs
+		if _, err := tx.ExecContext(ctx, `UPDATE sms_attempts SET status = 'failed', error_code = 'expired', finished_at = ?
+			WHERE status IN ('committed','started')
+			  AND job_id IN (SELECT j.id FROM sms_jobs j JOIN otp_requests o ON o.id = j.otp_request_id
+			                 WHERE j.status = 'queued' AND o.expires_at <= ?)`, now, graceCutoff); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE sms_jobs SET status = 'failed', failure_stage = 'dispatch',
 			failure_code = 'expired', failed_at = ?, updated_at = ?
 			WHERE status = 'queued'
-			  AND otp_request_id IN (SELECT id FROM otp_requests WHERE expires_at <= ?)`, now, now, now); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'failed', code_ciphertext = NULL, updated_at = ?
-			WHERE status = 'pending' AND expires_at <= ?
-			  AND id IN (SELECT otp_request_id FROM sms_jobs WHERE status = 'failed' AND failure_stage = 'dispatch')`, now, now); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'expired', code_ciphertext = NULL, updated_at = ?
-			WHERE status = 'pending' AND expires_at <= ?`, now, now); err != nil {
+			  AND otp_request_id IN (SELECT id FROM otp_requests WHERE expires_at <= ?)`, now, now, graceCutoff); err != nil {
 			return err
 		}
 		return nil
 	})
 }
 
+// RecoverOrphanedQueuedJobs runs once at server startup. Any queued job whose
+// dispatch goroutine died with the previous process cannot make progress:
+//   - verified OTPs are reconciled from their winning attempt;
+//   - pre-commit attempts (offered/accepted) are closed as server_restart;
+//   - queued jobs without a committed/started attempt fail safely in dispatch;
+//   - committed/started jobs stay ambiguous for late reconciliation/expiry.
+func (s *Store) RecoverOrphanedQueuedJobs(ctx context.Context, now int64) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := s.reconcileVerifiedQueuedTx(ctx, tx, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sms_attempts SET status = 'failed', error_code = 'server_restart', finished_at = ?
+			WHERE status IN ('offered','accepted')
+			  AND job_id IN (SELECT id FROM sms_jobs WHERE status = 'queued')`, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sms_jobs SET status = 'failed', failure_stage = 'dispatch',
+			failure_code = 'server_restart', failed_at = ?, updated_at = ?
+			WHERE status = 'queued'
+			  AND NOT EXISTS (SELECT 1 FROM sms_attempts a WHERE a.job_id = sms_jobs.id AND a.status IN ('committed','started'))`,
+			now, now); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'failed', code_ciphertext = NULL, updated_at = ?
+			WHERE status = 'pending'
+			  AND id IN (SELECT otp_request_id FROM sms_jobs WHERE status = 'failed' AND failure_stage = 'dispatch' AND failure_code = 'server_restart')`, now)
+		return err
+	})
+}
+
+// PurgeOldOTPRequests deletes terminal OTP requests older than cutoffMs along
+// with their jobs/attempts (FK cascade). Pending requests and requests with a
+// still-queued job are never purged.
+func (s *Store) PurgeOldOTPRequests(ctx context.Context, cutoffMs int64) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM otp_requests
+		WHERE created_at < ? AND status != 'pending'
+		  AND NOT EXISTS (SELECT 1 FROM sms_jobs j WHERE j.otp_request_id = otp_requests.id AND j.status = 'queued')`, cutoffMs)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // --- Limit queries ----------------------------------------------------------
 
-// LastOTPRequestTime returns the newest OTP request timestamp for a phone (0 if none).
+// LastOTPRequestTime returns the newest OTP request timestamp for a phone that
+// actually reached dispatch (0 if none). Requests whose job failed before any
+// SMS was sent (no_device, sending_disabled, server_restart, expired in
+// dispatch) do not consume the resend cooldown.
 func (s *Store) LastOTPRequestTime(ctx context.Context, phone string) (int64, error) {
 	var ts sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(created_at) FROM otp_requests WHERE phone = ?`, phone).Scan(&ts); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(o.created_at)
+		FROM otp_requests o JOIN sms_jobs j ON j.otp_request_id = o.id
+		WHERE o.phone = ? AND NOT (j.status = 'failed' AND j.failure_stage = 'dispatch')`, phone).Scan(&ts); err != nil {
 		return 0, err
 	}
 	return ts.Int64, nil
 }
 
-// CountOTPRequestsByPhoneInRange counts accepted OTP requests for a phone in
-// [start, end).
+// CountOTPRequestsByPhoneInRange counts OTP requests for a phone in [start,
+// end) that reached dispatch (failed dispatch jobs are excluded from the
+// recipient daily quota).
 func (s *Store) CountOTPRequestsByPhoneInRange(ctx context.Context, phone string, start, end int64) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM otp_requests WHERE phone = ? AND created_at >= ? AND created_at < ?`, phone, start, end).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)
+		FROM otp_requests o JOIN sms_jobs j ON j.otp_request_id = o.id
+		WHERE o.phone = ? AND o.created_at >= ? AND o.created_at < ?
+		  AND NOT (j.status = 'failed' AND j.failure_stage = 'dispatch')`, phone, start, end).Scan(&n)
 	return n, err
+}
+
+// AttemptReservations is the DB-backed view of open attempts. Queued jobs
+// with an offered/accepted/committed/started attempt reserve their SIM and
+// device slot until the attempt is closed or the job resolved, so an ambiguous
+// job cannot be bypassed by a server restart or another dispatch goroutine.
+type AttemptReservations struct {
+	OpenBySim    map[int64]int
+	OpenByDevice map[int64]int
+	LastAttempt  map[int64]int64
+}
+
+// AttemptReservations loads active reservations and the newest attempt time
+// per SIM.
+func (s *Store) AttemptReservations(ctx context.Context) (AttemptReservations, error) {
+	r := AttemptReservations{
+		OpenBySim:    map[int64]int{},
+		OpenByDevice: map[int64]int{},
+		LastAttempt:  map[int64]int64{},
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT a.sim_id, COUNT(*)
+		FROM sms_attempts a JOIN sms_jobs j ON j.id = a.job_id
+		WHERE j.status = 'queued' AND a.status IN ('offered','accepted','committed','started')
+		GROUP BY a.sim_id`)
+	if err != nil {
+		return r, err
+	}
+	for rows.Next() {
+		var id int64
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			rows.Close()
+			return r, err
+		}
+		r.OpenBySim[id] = n
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return r, err
+	}
+	rows.Close()
+	rows, err = s.db.QueryContext(ctx, `SELECT a.device_id, COUNT(*)
+		FROM sms_attempts a JOIN sms_jobs j ON j.id = a.job_id
+		WHERE j.status = 'queued' AND a.status IN ('offered','accepted','committed','started')
+		GROUP BY a.device_id`)
+	if err != nil {
+		return r, err
+	}
+	for rows.Next() {
+		var id int64
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			rows.Close()
+			return r, err
+		}
+		r.OpenByDevice[id] = n
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return r, err
+	}
+	rows.Close()
+	rows, err = s.db.QueryContext(ctx, `SELECT sim_id, MAX(created_at) FROM sms_attempts GROUP BY sim_id`)
+	if err != nil {
+		return r, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, ts int64
+		if err := rows.Scan(&id, &ts); err != nil {
+			return r, err
+		}
+		r.LastAttempt[id] = ts
+	}
+	return r, rows.Err()
 }
 
 // CountSentJobsInRange counts sent SMS jobs in [start, end), optionally scoped

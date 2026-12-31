@@ -653,6 +653,153 @@ func TestMarkSentReconcilesEarlyDeliveryFailure(t *testing.T) {
 	}
 }
 
+func TestAuditAmbiguousAttemptKeepsReservationAndReconcilesLateSent(t *testing.T) {
+	fx := newPoolFixture(t)
+	ctx := context.Background()
+	fx.m.SetTimings(400*time.Millisecond, 250*time.Millisecond, 5*time.Second)
+	dev, sim := fx.addDevice("Titular", "+5355559001", &fx.app.ID)
+	sim, err := fx.st.UpdateSim(ctx, sim.ID, store.SimUpdate{
+		PhoneNumber: "+5355559001", IsActive: true, DailyLimit: 1, MinIntervalSeconds: 0, TitularAppID: &fx.app.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := fx.connect(dev.ID)
+	w.hello()
+
+	_, job1 := fx.createJob("+5355559000")
+	ch1 := fx.dispatch(job1, "+5355559000")
+	offer := w.read(2 * time.Second)
+	expectType(t, offer, TypeJobOffer)
+	attemptID := offer["attempt_id"].(string)
+	w.send(map[string]any{"type": TypeJobAccept, "job_id": job1, "attempt_id": attemptID})
+	expectType(t, w.read(2*time.Second), TypeJobCommit)
+	w.send(map[string]any{"type": TypeJobStarted, "job_id": job1, "attempt_id": attemptID})
+	if out := awaitOutcome(t, ch1); out.Status != OutcomePending {
+		t.Fatalf("ambiguous outcome = %+v, want pending", out)
+	}
+	// Reservation must still be held in SQLite for the queued ambiguous job.
+	res, _ := fx.st.AttemptReservations(ctx)
+	if res.OpenBySim[sim.ID] != 1 || res.OpenByDevice[dev.ID] != 1 {
+		t.Fatalf("reservations after ambiguous: %+v", res)
+	}
+	// Second dispatch must find no candidate (daily_limit=1, max_inflight=1)
+	// instead of offering another SMS on the same SIM.
+	_, job2 := fx.createJob("+5355559005")
+	ch2 := fx.dispatch(job2, "+5355559005")
+	if out := awaitOutcome(t, ch2); out.Status != OutcomeFailed || out.FailureCode != "no_device" {
+		t.Fatalf("second dispatch = %+v, want failed no_device", out)
+	}
+	j2, _ := fx.st.GetJob(ctx, job2)
+	if j2.Status != "failed" || j2.FailureCode == nil || *j2.FailureCode != "no_device" {
+		t.Fatalf("second job = %+v", j2)
+	}
+	// Late SENT reconciles the first job and releases the reservation.
+	w.send(map[string]any{"type": TypeJobSent, "job_id": job1, "attempt_id": attemptID, "result_code": -1})
+	waitFor(t, "first job sent after late SENT", func() bool {
+		j, _ := fx.st.GetJob(ctx, job1)
+		return j.Status == "sent"
+	})
+	j1, _ := fx.st.GetJob(ctx, job1)
+	if j1.CostCUP == nil || j1.SimID == nil || *j1.SimID != sim.ID {
+		t.Fatalf("late-reconciled job = %+v", j1)
+	}
+	res, _ = fx.st.AttemptReservations(ctx)
+	if res.OpenBySim[sim.ID] != 0 {
+		t.Fatalf("reservation not released after late SENT: %+v", res)
+	}
+	usage, _ := fx.st.SimUsageForRange(ctx, 0, time.Now().Add(24*time.Hour).UnixMilli())
+	if usage[sim.ID].Sent != 1 {
+		t.Fatalf("daily limit exceeded: sent=%d want 1", usage[sim.ID].Sent)
+	}
+}
+
+func TestAuditPostCommitFailureDoesNotFailover(t *testing.T) {
+	fx := newPoolFixture(t)
+	ctx := context.Background()
+	dev1, sim1 := fx.addDevice("Titular", "+5355559101", &fx.app.ID)
+	dev2, _ := fx.addDevice("Pool", "+5355559102", nil)
+	w1 := fx.connect(dev1.ID)
+	w1.hello()
+	w2 := fx.connect(dev2.ID)
+	w2.hello()
+
+	_, jobID := fx.createJob("+5355559100")
+	ch := fx.dispatch(jobID, "+5355559100")
+	offer := w1.read(2 * time.Second)
+	expectType(t, offer, TypeJobOffer)
+	attemptID := offer["attempt_id"].(string)
+	w1.send(map[string]any{"type": TypeJobAccept, "job_id": jobID, "attempt_id": attemptID})
+	expectType(t, w1.read(2*time.Second), TypeJobCommit)
+	w1.send(map[string]any{"type": TypeJobFailed, "job_id": jobID, "attempt_id": attemptID, "reason": "sent_result_1"})
+	if out := awaitOutcome(t, ch); out.Status != OutcomeFailed || out.FailureCode != "sent_result_1" {
+		t.Fatalf("post-commit failure outcome = %+v, want failed sent_result_1", out)
+	}
+	j, _ := fx.st.GetJob(ctx, jobID)
+	if j.Status != "failed" || j.FailureStage == nil || *j.FailureStage != "dispatch" || *j.FailureCode != "sent_result_1" {
+		t.Fatalf("job after post-commit failure: %+v", j)
+	}
+	attempts, _ := fx.st.ListAttemptsByJob(ctx, jobID)
+	if len(attempts) != 1 || attempts[0].SimID != sim1.ID {
+		t.Fatalf("must not fail over after commit: attempts=%+v", attempts)
+	}
+	if msg, err := w2.tryRead(150 * time.Millisecond); err == nil {
+		t.Fatalf("second SIM received unexpected message after post-commit failure: %v", msg)
+	}
+	res, _ := fx.st.AttemptReservations(ctx)
+	if res.OpenBySim[sim1.ID] != 0 || res.OpenByDevice[dev1.ID] != 0 {
+		t.Fatalf("failed attempt still reserved: %+v", res)
+	}
+}
+
+func TestAuditInterruptedFailureIsAmbiguous(t *testing.T) {
+	fx := newPoolFixture(t)
+	ctx := context.Background()
+	fx.m.SetTimings(400*time.Millisecond, 2*time.Second, 5*time.Second)
+	dev, _ := fx.addDevice("Titular", "+5355559201", &fx.app.ID)
+	w := fx.connect(dev.ID)
+	w.hello()
+	_, jobID := fx.createJob("+5355559200")
+	ch := fx.dispatch(jobID, "+5355559200")
+	offer := w.read(2 * time.Second)
+	attemptID := offer["attempt_id"].(string)
+	w.send(map[string]any{"type": TypeJobAccept, "job_id": jobID, "attempt_id": attemptID})
+	expectType(t, w.read(2*time.Second), TypeJobCommit)
+	w.send(map[string]any{"type": TypeJobFailed, "job_id": jobID, "attempt_id": attemptID, "reason": "interrupted"})
+	if out := awaitOutcome(t, ch); out.Status != OutcomePending {
+		t.Fatalf("interrupted outcome = %+v, want pending", out)
+	}
+	j, _ := fx.st.GetJob(ctx, jobID)
+	a, _ := fx.st.GetAttempt(ctx, attemptID)
+	if j.Status != "queued" || a.Status != "committed" {
+		t.Fatalf("interrupted must stay ambiguous: job=%s attempt=%s", j.Status, a.Status)
+	}
+	// A late SENT still reconciles.
+	w.send(map[string]any{"type": TypeJobSent, "job_id": jobID, "attempt_id": attemptID, "result_code": -1})
+	waitFor(t, "job sent after interrupted + late SENT", func() bool {
+		cur, _ := fx.st.GetJob(ctx, jobID)
+		return cur.Status == "sent"
+	})
+}
+
+func TestAuditRouteWaiterReturnsFalseWhenClosedOrFull(t *testing.T) {
+	fx := newPoolFixture(t)
+	ch := fx.m.addWaiter("att_x", 7)
+	// Fill the channel (capacity 8).
+	for i := 0; i < cap(ch); i++ {
+		if !fx.m.routeWaiter(7, "att_x", workerMsg{Type: TypeJobStarted, AttemptID: "att_x"}) {
+			t.Fatalf("route %d should succeed", i)
+		}
+	}
+	if fx.m.routeWaiter(7, "att_x", workerMsg{Type: TypeJobStarted, AttemptID: "att_x"}) {
+		t.Fatal("full waiter channel must return false so caller uses handleUnrouted")
+	}
+	fx.m.removeWaiter("att_x")
+	if fx.m.routeWaiter(7, "att_x", workerMsg{Type: TypeJobStarted, AttemptID: "att_x"}) {
+		t.Fatal("removed waiter must return false")
+	}
+}
+
 func TestStaleWorkersGoOffline(t *testing.T) {
 	fx := newPoolFixture(t)
 	dev, _ := fx.addDevice("Redmi 8", "+5355550701", &fx.app.ID)
