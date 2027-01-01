@@ -1,17 +1,50 @@
-# OpenCuOTP
+<p align="center">
+  <img src="docs/cover.jpg" alt="OpenCuOTP — Central OTP privada" width="100%">
+</p>
 
-Servicio OTP personal para apps propias (KHouse y futuras) que envía códigos por SMS a
-números cubanos `+53` usando teléfonos Android propios como centralita. Sin pasarelas
-externas de SMS.
+<h1 align="center">OpenCuOTP</h1>
 
-- **Backend + dashboard:** Go, SQLite, HTML server-rendered con HTMX. Un solo binario.
-- **Worker Android:** Kotlin nativo, WebSocket persistente, dual SIM, cola local y
-  reporte de `SENT` / `DELIVERED`.
-- **Producción inicial:** Railway Free (US East) con volumen persistente `/data`.
-  URL actual: <https://opencuotp-production.up.railway.app>.
-  Configuración IaC en [`.railway/railway.ts`](.railway/railway.ts).
+<p align="center">
+  <strong>Central OTP privada para apps propias.</strong><br/>
+  Códigos por SMS a números cubanos <code>+53</code> usando teléfonos Android propios, sin pasarelas externas.
+</p>
 
-Diseño técnico completo: [`docs/design/opencuotp-v1.md`](docs/design/opencuotp-v1.md).
+<p align="center">
+  <a href="https://github.com/Rolandoepdw/open_cuotp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Rolandoepdw/open_cuotp/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Go 1.26" src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white">
+  <img alt="Android 26+" src="https://img.shields.io/badge/Android-26%2B-3DDC84?logo=android&logoColor=white">
+  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-0E3B3A">
+  <img alt="Railway" src="https://img.shields.io/badge/deploy-Railway-0B0D0E?logo=railway&logoColor=white">
+</p>
+
+<p align="center">
+  <a href="docs/design/opencuotp-v1.md"><strong>Diseño técnico</strong></a> ·
+  <a href="#api-pública"><strong>API</strong></a> ·
+  <a href="SECURITY.md"><strong>Seguridad</strong></a>
+</p>
+
+> **OpenCuOTP** nace de una necesidad real: **KHouse** necesitaba verificar usuarios por SMS en Cuba sin depender de pasarelas externas. La solución convierte teléfonos Android propios en una centralita privada, con un backend Go, un dashboard HTMX y un worker Kotlin que mantiene un WebSocket persistente con el servidor.
+
+| | |
+| :--- | :--- |
+| **Backend + dashboard** | Go, SQLite y HTML server-rendered con HTMX. Un solo binario. |
+| **Worker Android** | Kotlin nativo, WebSocket persistente, dual SIM, cola local y recibos `SENT` / `DELIVERED`. |
+| **Producción** | Railway con volumen persistente `/data`; configuración IaC en [`.railway/railway.ts`](.railway/railway.ts). |
+| **Control** | Idempotencia, failover entre SIM, cuotas, cooldown, presupuestos y costos en CUP. |
+
+## Contenido
+
+- [Arquitectura](#arquitectura)
+- [Lógica de negocio](#lógica-de-negocio)
+- [API pública](#api-pública)
+- [Worker Android](#worker-android)
+- [Backend local](#backend-local)
+- [Despliegue Railway](#despliegue-railway)
+- [Tests y verificación](#tests-y-verificación)
+- [Estructura](#estructura)
+- [Decisiones y límites conocidos](#decisiones-y-límites-conocidos)
+- [Operación diaria](#operación-diaria)
+- [Contribuir y seguridad](#contribuir-y-seguridad)
 
 ## Arquitectura
 
