@@ -293,8 +293,8 @@
 | Producción post-auditoría | Assets `?v=20261231e`; `/healthz` `{"online_devices":2,"status":"ok"}`; `/partials/devices/1/pairing` 200 con panel; detalle de log con «Limpieza»/`/delete` |
 | CI | `.github/workflows/ci.yml` en `main`; run `53068820654` verde en GitHub Actions (Go y Android: tests, lint y build) |
 | Auditoría de seguridad 2027-01-01 | `docs/audits/2027-01-01/JUDGE-RESOLUTION.md`: 23/23 hallazgos admitidos y resueltos (1 P1, 9 P2, 13 P3) |
-| Correcciones de seguridad | `8bd25ca` backend/web/cripto/rate limits; `f723917` Android v1.0.5; `d9606ce` CI/Docker/cadena de suministro; `ff2ea11` evidencia/contratos |
-| Historia Git sin PII | Reescrita con `git filter-repo` (sin `.tmp/pool.test.exe`, teléfonos reales → `+5355550000`); escaneo de todos los blobs: 0 teléfonos no ficticios; force-push con lease; `476c5df` → `19fa278` |
+| Correcciones de seguridad | `20814ca` backend/web/cripto/rate limits; `cb7a470` Android v1.0.5; `64bbfa6` CI/Docker/cadena de suministro; `9cd12a9` evidencia/contratos |
+| Historia Git sin PII | Reescrita con `git filter-repo` (sin `.tmp/pool.test.exe`, teléfonos reales → `+5355550000`); escaneo de todos los blobs: 0 teléfonos no ficticios; force-push con lease; `476c5df` → `8d8d893` |
 | CI seguridad | Run `53174797789` verde: higiene, gofmt, vet, tests, `govulncheck` (0 vulns), build, `npm audit`, `docker build`, 24 tests Android, lint bloqueante, release y firma no-debug |
 | Producción seguridad | Imagen no-root + `OTP_SECRET`, `TRUSTED_PROXY_HOPS=1`, `COOKIE_SECURE=true`, `RETENTION_DAYS=90`; HSTS, cookie `HttpOnly; Secure; SameSite=Lax`, `/static/` 404, flash spoofing ignorado; `/healthz` con `online_devices: 2` |
 | Android v1.0.5 | Build/lint OK; APK firmado con el mismo certificado; pendiente de instalar en dispositivos (sin ADB en la sesión); BootReceiver no exportado y `dataExtractionRules` verificados en manifiesto fusionado |
@@ -322,3 +322,24 @@
 - `[x]` **Producción:** desplegada imagen no-root con `OTP_SECRET` y proxy confiable;
   `/healthz` `online_devices: 2`; HSTS y cookie Secure verificados; workers
   reconectaron solos conservando el emparejamiento.
+
+## Preparación pública (1 ene 2027)
+
+- `[x]` **Licencia MIT** añadida (`LICENSE`, decisión del dueño) y `package.json`
+  `private`/MIT; añadidos `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`,
+  `.gitattributes`, plantillas de issue/PR y topics/descripción de GitHub.
+- `[x]` **CI de publicación:** `go test -race`, `go mod verify`, sintaxis del
+  entrypoint, build estático, `assembleDebug`+`assembleRelease`, verificación de APK
+  no debuggable/no debug-signed, timeouts y `workflow_dispatch`; CodeQL (Go) y
+  dependency-review activados condicionalmente cuando el repo sea público. Run
+  `53181614482` verde.
+- `[x]` **Dependabot agrupado mensual** (minor/patch); cerrados los 7 PRs iniciales y
+  ramas; quedan PRs agrupados #8/#9 para revisar tras instalar el APK v1.0.5.
+- `[x]` **Higiene/historia:** segunda reescritura para anonimizar seriales ADB y rutas
+  locales; escaneo de todos los blobs sin teléfonos no ficticios ni esos datos;
+  `check_hygiene.py` ampliado; `hygiene OK: 194 tracked files checked`.
+- `[ ]` **Tras hacer público el repo:** activar secret scanning + push protection,
+  private vulnerability reporting y automated security fixes (comandos en
+  `docs/audits/2027-01-01/JUDGE-RESOLUTION.md`); README raíz pendiente del otro
+  agente; revisar PRs Dependabot #8/#9; rotar contraseña admin ≥12 si aplica;
+  instalar APK v1.0.5 en los teléfonos.

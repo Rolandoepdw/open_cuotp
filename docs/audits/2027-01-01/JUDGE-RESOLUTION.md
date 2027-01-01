@@ -1,9 +1,9 @@
 # Resolución del juez — Auditoría de seguridad 2027-01-01
 
 **Auditoría evaluada:** `docs/audits/2027-01-01/` (informe original contra el commit
-`476c5df`, hoy reescrito por el incidente de PII a `19fa278`).
-**Código corregido:** commits `8bd25ca` (backend/web/cripto/rate limits), `f723917`
-(Android v1.0.5), `d9606ce` (CI/Docker/cadena de suministro), `ff2ea11` (evidencia de
+`476c5df`, hoy reescrito por el incidente de PII a `8d8d893`).
+**Código corregido:** commits `20814ca` (backend/web/cripto/rate limits), `cb7a470`
+(Android v1.0.5), `64bbfa6` (CI/Docker/cadena de suministro), `9cd12a9` (evidencia de
 auditoría y contratos de diseño) más esta resolución.
 **Fecha de resolución:** 1 de enero de 2027.
 **Método:** `ub-mode` (reproducir → arreglo de causa raíz → prueba) + EGM (juez sobre
@@ -59,7 +59,7 @@ producto/operación y los límites aceptados se detallan al final.
   `dataExtractionRules`, ausencia de backup/D2D, release no debuggable y limpieza de
   payloads/DB.
 - **SEC-03 — historia Git:** reescrita localmente y forzada en `origin/main` con
-  `--force-with-lease`; el commit auditado `476c5df` pasó a `19fa278` y el árbol actual
+  `--force-with-lease`; el commit auditado `476c5df` pasó a `8d8d893` y el árbol actual
   no contiene el binario ni teléfonos reales en ningún blob. GitHub puede conservar
   objetos antiguos en cachés internas hasta su recolección; si el repo se hace público,
   conviene confirmar con soporte de GitHub que no queden referencias antiguas (no hay
@@ -77,7 +77,7 @@ producto/operación y los límites aceptados se detallan al final.
 - `go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...` → **No vulnerabilities found**.
 - Android: `testDebugUnitTest` (24 tests), `lintDebug` bloqueante y `assembleRelease`
   (`BUILD SUCCESSFUL`); APK v1.0.5 firmado con el certificado release de siempre.
-- CI (GitHub Actions, run `53174797789` sobre `ff2ea11`): **verde** en ambos jobs
+- CI (GitHub Actions, run `53174797789` sobre `9cd12a9`): **verde** en ambos jobs
   (Go: higiene, gofmt, vet, tests, govulncheck, build, npm audit, Docker build;
   Android: tests, lint, release, firma no debug).
 - Escaneo de higiene: `hygiene OK: 184 tracked files checked`; historia sin teléfonos no
@@ -105,3 +105,41 @@ producto/operación y los límites aceptados se detallan al final.
   emparejamiento y los tokens actuales siguen siendo válidos.
 - Dependabot quedó activo y abrió PRs de actualización (golang/alpine/Gradle y
   dependencias Android); no se fusionaron para no introducir cambios no auditados.
+
+## Preparación para repositorio público (1 ene 2027)
+
+- **Licencia:** decisión del dueño **MIT**; añadido `LICENSE` (2026-2027). Añadidos
+  `SECURITY.md` (reporte privado vía GitHub Security Advisories), `CONTRIBUTING.md`,
+  `CHANGELOG.md`, `.gitattributes` (LF, binarios), plantillas de issue/PR y
+  `package.json` marcado `private`/MIT.
+- **CI:** añadido `go test -race`, `go mod verify`, `sh -n docker-entrypoint.sh`,
+  build `CGO_ENABLED=0`, `assembleDebug` + `assembleRelease`, verificación de APK no
+  debuggable y no firmado con clave debug, `timeout-minutes`, `workflow_dispatch`.
+  Añadidos workflows condicionados a repo público (`if: !github.event.repository.private`):
+  CodeQL (Go) y dependency-review en PRs; en privado se marcan skipped sin fallar.
+  Dependabot pasó a actualizaciones **mensuales agrupadas** (minor/patch) con límites;
+  los 7 PRs individuales iniciales se cerraron y ramas eliminadas. Quedaron abiertos
+  los PRs agrupados #8 (Android minor/patch) y #9 (okhttp 5) para revisar tras instalar
+  v1.0.5; no se fusionaron antes de instalar el APK para no cambiar dependencias del
+  build actual.
+- **Metadatos GitHub:** topics añadidos (`android`, `cuba`, `golang`, `htmx`, `kotlin`,
+  `otp`, `railway`, `self-hosted`, `sms`, `sms-gateway`, `sqlite`),
+  `delete_branch_on_merge=true`; workflow permissions por defecto `read`.
+  Tras hacer público el repo hay que activar (requieren repo público):
+  `gh repo edit --enable-secret-scanning --enable-secret-scanning-push-protection`,
+  `gh api -X PUT repos/Rolandoepdw/open_cuotp/private-vulnerability-reporting` y
+  `gh api -X PUT repos/Rolandoepdw/open_cuotp/automated-security-fixes`.
+- **Privacidad/higiene:** segunda pasada de reescritura de historia para anonimizar
+  seriales ADB y rutas locales (`C:\Users\<user>`, `C:\<local>`) además de la PII de
+  teléfonos/binario ya eliminada; escaneo de todos los blobs: 0 coincidencias de
+  teléfonos no ficticios, seriales o rutas locales. `check_hygiene.py` ampliado
+  (`*.apk`, `*.aab`, `*.p12`, `*.pem`, `*.key`, `.env.*` salvo `.env.example`).
+  `python scripts/check_hygiene.py` → `hygiene OK: 194 tracked files checked`.
+- **Verificación:** CI run `53181614482` verde (Go con race detector, govulncheck, npm
+  audit, Docker, higiene; Android 24 tests, lint, debug/release, firma no debug).
+  Producción sin cambios funcionales en este pulido; sigue `online_devices: 2`.
+- **Pendientes / decisiones:** README raíz sigue sin tocar (lo reescribe el otro
+  agente; debe enlazar LICENSE y actualizar versión/seguridad); hacer público el repo
+  y ejecutar los comandos de ajustes anteriores; revisar PRs Dependabot #8/#9; rotar
+  la contraseña admin de producción a ≥12 caracteres si no se hizo; instalar APK
+  v1.0.5 en los teléfonos.
