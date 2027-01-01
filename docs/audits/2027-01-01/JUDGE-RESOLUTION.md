@@ -163,7 +163,7 @@ producto/operación y los límites aceptados se detallan al final.
   pendiente de instalar v1.0.6 por el dueño.
 - CI actualizado para instalar `platforms;android-37.0`, `platforms;android-37.2` y
   `build-tools;37.0.0`; el job Android sigue verificando APK no debuggable y no
-  firmado con clave debug. Run final pendiente de registrar en el commit de docs.
+  firmado con clave debug. CI run `53189995001` verde (Go + Android con compileSdk 37).
 - **Ajustes GitHub:** el repo continúa **PRIVATE**; `secret scanning`, push
   protection, private vulnerability reporting y automated security fixes siguen
   devolviendo 422/404 hasta que el dueño haga público el repo. En cuanto sea público,

@@ -348,7 +348,7 @@
   ejecución; 24 tests JVM, lint bloqueante y release firmado OK. Instalado en Redmi 8
   (Android 10): `versionCode=7`/`versionName=1.0.6`, worker foreground y `/healthz`
   con 2 dispositivos. Redmi 15 pendiente de instalar por el dueño. CI instala
-  plataformas 37.0/37.2 y build-tools 37.0.0.
+  plataformas 37.0/37.2 y build-tools 37.0.0; run `53189995001` verde.
 - `[ ]` **Repo aún privado:** los ajustes de seguridad que requieren visibilidad
   pública (secret scanning + push protection, private vulnerability reporting,
   automated security fixes) siguen pendientes de ejecutar tras hacerlo público.
