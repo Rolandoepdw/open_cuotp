@@ -17,7 +17,7 @@ func (s *Server) publicBaseURL(r *http.Request) string {
 		return strings.TrimRight(s.cfg.PublicURL, "/")
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if s.requestIsHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -42,6 +42,12 @@ type pairRequest struct {
 }
 
 func (s *Server) handleWorkerPair(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	if !s.pair.reserve(ip) || !s.pairAll.reserve("global") {
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_requests", "message": "demasiados intentos de emparejamiento; espera un minuto"})
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var req pairRequest
 	dec := json.NewDecoder(r.Body)
@@ -59,7 +65,7 @@ func (s *Server) handleWorkerPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, tokenHash := otp.GenerateDeviceToken()
-	updated, err := s.st.CompletePairing(r.Context(), req.Code, tokenHash, req.Model, req.AndroidVersion, req.AppVersion)
+	updated, err := s.st.CompletePairing(r.Context(), otp.HashPairingCodeWithSecret(s.secret, req.Code), tokenHash, req.Model, req.AndroidVersion, req.AppVersion)
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_pairing_code", "message": "código de emparejamiento inválido o vencido"})
 		return
@@ -80,18 +86,31 @@ func (s *Server) handleWorkerPair(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWorkerWS(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	if s.authFails.blocked("ws:"+ip) || s.authAll.blocked("global") {
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_requests", "message": "demasiados intentos de autenticación"})
+		return
+	}
+	wsAuthFail := func() {
+		s.authFails.record("ws:" + ip)
+		s.authAll.record("global")
+	}
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		wsAuthFail()
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "message": "token de dispositivo requerido"})
 		return
 	}
 	token := strings.TrimSpace(auth[len("Bearer "):])
 	if token == "" {
+		wsAuthFail()
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "message": "token de dispositivo requerido"})
 		return
 	}
 	dev, err := s.st.DeviceByTokenHash(r.Context(), otp.HashToken(token))
 	if errors.Is(err, store.ErrNotFound) {
+		wsAuthFail()
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "message": "token de dispositivo inválido"})
 		return
 	}
@@ -100,6 +119,7 @@ func (s *Server) handleWorkerWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if dev.Status == "revoked" {
+		wsAuthFail()
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device_revoked", "message": "dispositivo revocado"})
 		return
 	}

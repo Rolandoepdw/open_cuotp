@@ -14,6 +14,16 @@ import (
 
 func (s *Server) apiAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		ip := s.clientIP(r)
+		if s.authFails.blocked("api:"+ip) || s.authAll.blocked("global") {
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_requests", "message": "demasiados intentos de autenticación"})
+			return
+		}
+		apiAuthFail := func() {
+			s.authFails.record("api:" + ip)
+			s.authAll.record("global")
+		}
 		key := strings.TrimSpace(r.Header.Get("X-API-Key"))
 		if key == "" {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "missing_api_key", "message": "falta el encabezado X-API-Key"})
@@ -21,6 +31,7 @@ func (s *Server) apiAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		app, err := s.st.GetAppByKeyHash(r.Context(), otp.HashToken(key))
 		if errors.Is(err, store.ErrNotFound) {
+			apiAuthFail()
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_api_key", "message": "API key inválida"})
 			return
 		}

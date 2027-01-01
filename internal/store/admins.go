@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -32,7 +33,34 @@ type Session struct {
 	Username  string
 }
 
-const minPasswordLen = 8
+const (
+	minPasswordLen   = 12
+	maxPasswordBytes = 72 // bcrypt truncates beyond 72 bytes
+)
+
+var reservedPasswords = map[string]bool{
+	"change-me-now": true, "changeme": true, "change-me": true,
+	"password": true, "password123": true, "admin": true, "admin123": true,
+	"opencuotp": true, "123456789012": true, "qwertyuiop12": true,
+}
+
+// ValidateAdminPassword applies the single-admin password policy used by
+// bootstrap and password changes. It rejects known placeholders/defaults,
+// requires at least 12 characters, and respects bcrypt's 72-byte limit.
+func ValidateAdminPassword(username, password string) error {
+	if len(password) < minPasswordLen {
+		return errors.New("la contraseña debe tener al menos 12 caracteres")
+	}
+	if len([]byte(password)) > maxPasswordBytes {
+		return errors.New("la contraseña no puede superar 72 bytes (límite de bcrypt)")
+	}
+	lower := strings.ToLower(strings.TrimSpace(password))
+	if reservedPasswords[lower] || lower == strings.ToLower(strings.TrimSpace(username)) ||
+		strings.Contains(lower, "opencuotp") || strings.HasPrefix(lower, "change-me") || strings.HasPrefix(lower, "changeme") {
+		return errors.New("la contraseña es demasiado débil o es un valor de ejemplo; usa una frase larga y única")
+	}
+	return nil
+}
 
 // EnsureBootstrapAdmin creates the first admin from environment values when
 // the admins table is empty. It returns true when an admin was created.
@@ -48,8 +76,8 @@ func (s *Store) EnsureBootstrapAdmin(ctx context.Context, username, password str
 	if username == "" {
 		username = "admin"
 	}
-	if len(password) < minPasswordLen {
-		return false, errors.New("ADMIN_PASSWORD debe tener al menos 8 caracteres para crear el primer administrador")
+	if err := ValidateAdminPassword(username, password); err != nil {
+		return false, fmt.Errorf("ADMIN_PASSWORD inválida: %w", err)
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -67,6 +95,9 @@ func (s *Store) EnsureBootstrapAdmin(ctx context.Context, username, password str
 // AuthenticateAdmin checks a username/password pair.
 func (s *Store) AuthenticateAdmin(ctx context.Context, username, password string) (Admin, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
+	if len(password) == 0 || len([]byte(password)) > maxPasswordBytes {
+		return Admin{}, ErrInvalidCredentials
+	}
 	var a Admin
 	err := s.db.QueryRowContext(ctx, `SELECT id, username, password_hash, created_at, updated_at FROM admins WHERE username = ?`, username).
 		Scan(&a.ID, &a.Username, &a.PasswordHash, &a.CreatedAt, &a.UpdatedAt)
@@ -84,8 +115,8 @@ func (s *Store) AuthenticateAdmin(ctx context.Context, username, password string
 
 // UpdateAdminPassword changes the password and revokes all sessions for it.
 func (s *Store) UpdateAdminPassword(ctx context.Context, adminID int64, newPassword string) error {
-	if len(newPassword) < minPasswordLen {
-		return errors.New("la contraseña debe tener al menos 8 caracteres")
+	if err := ValidateAdminPassword("", newPassword); err != nil {
+		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {

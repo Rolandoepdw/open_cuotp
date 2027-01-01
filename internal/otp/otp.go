@@ -158,7 +158,7 @@ func NormalizePhone(raw string) (string, error) {
 	}
 	phone := b.String()
 	if !phoneRe.MatchString(phone) {
-		return "", errors.New("phone must be E.164 like +5355550000")
+		return "", errors.New("phone must be E.164 like +5355551234")
 	}
 	return phone, nil
 }
@@ -356,9 +356,10 @@ func GenerateCSRFToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// GeneratePairingCode returns a formatted pairing code (XXXX-XXXX), its
-// canonical normalized form and its hash.
-func GeneratePairingCode() (formatted, canonical, hash string) {
+// GeneratePairingCode returns a formatted pairing code (XXXX-XXXX) and its
+// canonical normalized form. It deliberately does not hash the code: callers
+// must use HashPairingCodeWithSecret so the stored verifier is keyed (SEC-11).
+func GeneratePairingCode() (formatted, canonical string) {
 	b, err := randomBytes(8)
 	if err != nil {
 		panic(err)
@@ -369,7 +370,7 @@ func GeneratePairingCode() (formatted, canonical, hash string) {
 	}
 	canonical = string(chars)
 	formatted = canonical[:4] + "-" + canonical[4:]
-	return formatted, canonical, HashToken(canonical)
+	return formatted, canonical
 }
 
 // NormalizePairingCode strips formatting and upper-cases user input.
@@ -383,7 +384,39 @@ func NormalizePairingCode(input string) string {
 	return b.String()
 }
 
-// HashPairingCode hashes a normalized pairing code.
-func HashPairingCode(input string) string {
-	return HashToken(NormalizePairingCode(input))
+func pairingKey(secret []byte) []byte {
+	h := sha256.New()
+	h.Write(secret)
+	h.Write([]byte("pairing-hmac-v1"))
+	return h.Sum(nil)
+}
+
+// HashPairingCodeWithSecret returns a keyed HMAC-SHA256 verifier for a pairing
+// code. A stolen database copy without the external master secret cannot
+// brute-force the 40-bit code offline.
+func HashPairingCodeWithSecret(secret []byte, input string) string {
+	m := hmac.New(sha256.New, pairingKey(secret))
+	m.Write([]byte(NormalizePairingCode(input)))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// DecodeMasterSecret parses OTP_SECRET (base64 standard/URL, padded or raw)
+// and requires exactly 32 bytes of key material.
+func DecodeMasterSecret(encoded string) ([]byte, error) {
+	s := strings.TrimSpace(encoded)
+	if s == "" {
+		return nil, errors.New("OTP_SECRET vacío")
+	}
+	encodings := []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
+	}
+	for _, enc := range encodings {
+		if raw, err := enc.DecodeString(s); err == nil {
+			if len(raw) != 32 {
+				return nil, fmt.Errorf("OTP_SECRET debe decodificar a 32 bytes (tiene %d)", len(raw))
+			}
+			return raw, nil
+		}
+	}
+	return nil, errors.New("OTP_SECRET debe ser base64 válido de 32 bytes")
 }

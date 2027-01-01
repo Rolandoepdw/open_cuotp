@@ -167,7 +167,7 @@ func (s *Store) GetOTPByIdempotencyKey(ctx context.Context, appID int64, key str
 
 // MarkOTPVerified marks a pending OTP as verified and wipes the ciphertext.
 func (s *Store) MarkOTPVerified(ctx context.Context, id string, now int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE otp_requests SET status = 'verified', verified_at = ?, code_ciphertext = NULL, updated_at = ?
+	res, err := s.db.ExecContext(ctx, `UPDATE otp_requests SET status = 'verified', verified_at = ?, code_ciphertext = NULL, code_hash = '', updated_at = ?
 		WHERE id = ? AND status = 'pending'`, now, now, id)
 	if err != nil {
 		return false, err
@@ -183,6 +183,7 @@ func (s *Store) RecordFailedOTPAttempt(ctx context.Context, id string, now int64
 		attempts = attempts + 1,
 		status = CASE WHEN attempts + 1 >= max_attempts THEN 'locked' ELSE status END,
 		code_ciphertext = CASE WHEN attempts + 1 >= max_attempts THEN NULL ELSE code_ciphertext END,
+		code_hash = CASE WHEN attempts + 1 >= max_attempts THEN '' ELSE code_hash END,
 		updated_at = ?
 		WHERE id = ? AND status = 'pending'`, now, id)
 	if err != nil {
@@ -193,7 +194,7 @@ func (s *Store) RecordFailedOTPAttempt(ctx context.Context, id string, now int64
 
 // SetOTPStatusAndClear updates status for a request and clears ciphertext.
 func (s *Store) SetOTPStatusAndClear(ctx context.Context, id, status string, now int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE otp_requests SET status = ?, code_ciphertext = NULL, updated_at = ?
+	_, err := s.db.ExecContext(ctx, `UPDATE otp_requests SET status = ?, code_ciphertext = NULL, code_hash = '', updated_at = ?
 		WHERE id = ? AND status IN ('pending')`, status, now, id)
 	return err
 }
@@ -478,7 +479,7 @@ func (s *Store) MarkJobFailedDispatch(ctx context.Context, jobID, code string, n
 			return nil
 		}
 		changed = true
-		_, err = tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'failed', code_ciphertext = NULL, updated_at = ?
+		_, err = tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'failed', code_ciphertext = NULL, code_hash = '', updated_at = ?
 			WHERE id = (SELECT otp_request_id FROM sms_jobs WHERE id = ?) AND status = 'pending'`, now, jobID)
 		return err
 	})
@@ -638,7 +639,7 @@ func (s *Store) ExpireStale(ctx context.Context, now int64) error {
 			return err
 		}
 		// Pending OTPs past deadline: single deterministic terminal state (expired).
-		if _, err := tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'expired', code_ciphertext = NULL, updated_at = ?
+		if _, err := tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'expired', code_ciphertext = NULL, code_hash = '', updated_at = ?
 			WHERE status = 'pending' AND expires_at <= ?`, now, now); err != nil {
 			return err
 		}
@@ -699,7 +700,7 @@ func (s *Store) RecoverOrphanedQueuedJobs(ctx context.Context, now int64) error 
 			now, now); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'failed', code_ciphertext = NULL, updated_at = ?
+		_, err := tx.ExecContext(ctx, `UPDATE otp_requests SET status = 'failed', code_ciphertext = NULL, code_hash = '', updated_at = ?
 			WHERE status = 'pending'
 			  AND id IN (SELECT otp_request_id FROM sms_jobs WHERE status = 'failed' AND failure_stage = 'dispatch' AND failure_code = 'server_restart')`, now)
 		return err
@@ -723,7 +724,11 @@ func (s *Store) DeleteOTPRequest(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: la solicitud aún está en curso", ErrConflict)
 	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM otp_requests WHERE id = ?`, id)
-	return err
+	if err != nil {
+		return err
+	}
+	s.CheckpointTruncate(ctx)
+	return nil
 }
 
 // PurgeOldOTPRequests deletes terminal OTP requests older than cutoffMs along
@@ -737,6 +742,9 @@ func (s *Store) PurgeOldOTPRequests(ctx context.Context, cutoffMs int64) (int64,
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.CheckpointTruncate(ctx)
+	}
 	return n, nil
 }
 

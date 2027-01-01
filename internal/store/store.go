@@ -44,9 +44,10 @@ type Store struct {
 func Open(path string) (*Store, error) {
 	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
 		if dir := filepath.Dir(path); dir != "." && dir != "" {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("create database directory: %w", err)
 			}
+			_ = os.Chmod(dir, 0o700)
 		}
 	}
 	dsn := path
@@ -55,7 +56,7 @@ func Open(path string) (*Store, error) {
 	} else {
 		dsn += "?"
 	}
-	dsn += "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	dsn += "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(1)"
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -70,6 +71,9 @@ func Open(path string) (*Store, error) {
 	if err := s.migrate(context.Background()); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		_ = os.Chmod(path, 0o600)
 	}
 	return s, nil
 }
@@ -153,6 +157,19 @@ func (s *Store) Secret(ctx context.Context, name string) ([]byte, error) {
 	// Re-read in case another call inserted first.
 	err = s.db.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&val)
 	return val, err
+}
+
+// DeleteSecret removes a persistent secret (used when the master OTP secret is
+// moved to the external OTP_SECRET environment variable).
+func (s *Store) DeleteSecret(ctx context.Context, name string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM app_secrets WHERE name = ?`, name)
+	return err
+}
+
+// CheckpointTruncate folds the WAL into the main database and truncates it so
+// deleted pages (already zeroed by secure_delete) do not linger in the WAL.
+func (s *Store) CheckpointTruncate(ctx context.Context) {
+	_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 }
 
 type querier interface {

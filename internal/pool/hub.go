@@ -79,10 +79,22 @@ func (c *client) readPump() {
 		}
 		c.close()
 	}()
+	windowStart := time.Now()
+	msgCount := 0
 	c.conn.SetReadLimit(64 << 10)
 	for {
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
+			return
+		}
+		now := time.Now()
+		if now.Sub(windowStart) >= 10*time.Second {
+			windowStart = now
+			msgCount = 0
+		}
+		msgCount++
+		if msgCount > 200 {
+			// Authenticated worker abusing message rate: drop and let it reconnect.
 			return
 		}
 		c.lastSeen.Store(c.hub.mgr.now().UnixMilli())

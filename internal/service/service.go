@@ -124,7 +124,7 @@ func (s *Service) Send(ctx context.Context, in SendInput) (SendResult, *Error) {
 	}
 	phone, err := otp.NormalizePhone(in.Phone)
 	if err != nil {
-		return SendResult{}, errBad("invalid_phone", "teléfono inválido; usa formato E.164 (+5355550000)")
+		return SendResult{}, errBad("invalid_phone", "teléfono inválido; usa formato E.164 (+5355551234)")
 	}
 	reqHash := fingerprint(phone, purpose)
 

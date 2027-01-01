@@ -12,14 +12,16 @@ import (
 
 // Config holds the process configuration.
 type Config struct {
-	Port          string
-	Host          string
-	DatabasePath  string
-	AdminUsername string
-	AdminPassword string
-	PublicURL     string
-	CookieSecure  bool
-	RetentionDays int
+	Port             string
+	Host             string
+	DatabasePath     string
+	AdminUsername    string
+	AdminPassword    string
+	PublicURL        string
+	CookieSecure     bool
+	RetentionDays    int
+	OTPSecret        string
+	TrustedProxyHops int
 }
 
 // Load reads .env (if present) without overriding existing environment
@@ -28,18 +30,22 @@ func Load() Config {
 	_ = godotenv.Load()
 
 	cfg := Config{
-		Port:          env("PORT", "8080"),
-		Host:          env("HOST", "0.0.0.0"),
-		DatabasePath:  env("DATABASE_PATH", "./data/opencuotp.db"),
-		AdminUsername: env("ADMIN_USERNAME", "admin"),
-		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
-		PublicURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
-		RetentionDays: intEnv("RETENTION_DAYS", 90),
+		Port:             env("PORT", "8080"),
+		Host:             env("HOST", "0.0.0.0"),
+		DatabasePath:     env("DATABASE_PATH", "./data/opencuotp.db"),
+		AdminUsername:    env("ADMIN_USERNAME", "admin"),
+		AdminPassword:    os.Getenv("ADMIN_PASSWORD"),
+		PublicURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
+		RetentionDays:    intEnv("RETENTION_DAYS", 90),
+		OTPSecret:        strings.TrimSpace(os.Getenv("OTP_SECRET")),
+		TrustedProxyHops: intEnv("TRUSTED_PROXY_HOPS", 0),
 	}
 	if raw, ok := os.LookupEnv("COOKIE_SECURE"); ok && raw != "" {
 		cfg.CookieSecure = strings.EqualFold(raw, "true") || raw == "1"
 	} else {
-		cfg.CookieSecure = strings.HasPrefix(cfg.PublicURL, "https://")
+		// Fail closed: only an explicitly plain-http PUBLIC_URL (local dev)
+		// disables Secure cookies; missing configuration keeps Secure=true.
+		cfg.CookieSecure = !strings.HasPrefix(strings.ToLower(cfg.PublicURL), "http://")
 	}
 	return cfg
 }

@@ -79,6 +79,10 @@ func (m *Manager) SetRetentionDays(days int) {
 }
 
 func (m *Manager) purgeOldData(ctx context.Context) {
+	nowMs := m.now().UnixMilli()
+	if err := m.st.ClearExpiredPairingCodes(ctx, nowMs); err != nil && !errors.Is(err, context.Canceled) {
+		slog.Warn("clear expired pairing codes failed", "err", err)
+	}
 	if m.retentionDays <= 0 {
 		return
 	}

@@ -36,6 +36,8 @@ var staticFS embed.FS
 
 const sessionCookie = "ocu_session"
 
+// revealItem is stored server-side; the browser only receives an opaque
+// one-time token in an HttpOnly cookie (never in the URL, SEC-22).
 type revealItem struct {
 	adminID   int64
 	targetID  int64
@@ -83,26 +85,83 @@ func (rs *revealStore) take(token string, adminID int64, kind string, targetID i
 	return it.value, true
 }
 
+// flashStore keeps short-lived server-side PRG messages keyed by an opaque
+// one-time token so query parameters can never inject arbitrary toast text
+// (SEC-15). Tokens are not sensitive; the message never travels in the URL.
+type flashStore struct {
+	mu    sync.Mutex
+	items map[string]flashItem
+}
+
+type flashItem struct {
+	msg       string
+	isErr     bool
+	expiresAt time.Time
+}
+
+func (fs *flashStore) put(msg string, isErr bool) string {
+	token := otp.NewID("fl")
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	now := time.Now()
+	for k, it := range fs.items {
+		if now.After(it.expiresAt) {
+			delete(fs.items, k)
+		}
+	}
+	fs.items[token] = flashItem{msg: msg, isErr: isErr, expiresAt: now.Add(2 * time.Minute)}
+	return token
+}
+
+func (fs *flashStore) take(token string, wantErr bool) string {
+	if token == "" {
+		return ""
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	it, ok := fs.items[token]
+	if !ok {
+		return ""
+	}
+	delete(fs.items, token)
+	if time.Now().After(it.expiresAt) || it.isErr != wantErr {
+		return ""
+	}
+	return it.msg
+}
+
 // Server holds HTTP dependencies.
 type Server struct {
-	cfg     config.Config
-	st      *store.Store
-	svc     *service.Service
-	pool    *pool.Manager
-	secret  []byte
-	mux     *http.ServeMux
-	tmpl    *template.Template
-	login   *loginLimiter
-	reveals *revealStore
+	cfg       config.Config
+	st        *store.Store
+	svc       *service.Service
+	pool      *pool.Manager
+	secret    []byte
+	mux       *http.ServeMux
+	tmpl      *template.Template
+	login     *loginLimiter
+	pair      *loginLimiter
+	pairAll   *loginLimiter
+	authFails *loginLimiter
+	authAll   *loginLimiter
+	pwChange  *loginLimiter
+	reveals   *revealStore
+	flashes   *flashStore
 }
 
 // New constructs the web server and parses embedded templates.
 func New(cfg config.Config, st *store.Store, svc *service.Service, pm *pool.Manager, secret []byte) (*Server, error) {
 	s := &Server{
 		cfg: cfg, st: st, svc: svc, pool: pm, secret: secret,
-		mux:     http.NewServeMux(),
-		login:   &loginLimiter{attempts: map[string][]time.Time{}},
-		reveals: &revealStore{items: map[string]revealItem{}},
+		mux:       http.NewServeMux(),
+		login:     &loginLimiter{attempts: map[string][]time.Time{}, max: loginMaxFails, window: loginWindow},
+		pair:      &loginLimiter{attempts: map[string][]time.Time{}, max: pairMaxAttempts, window: time.Minute},
+		pairAll:   &loginLimiter{attempts: map[string][]time.Time{}, max: pairGlobalMax, window: time.Minute},
+		authFails: &loginLimiter{attempts: map[string][]time.Time{}, max: authFailMax, window: time.Minute},
+		authAll:   &loginLimiter{attempts: map[string][]time.Time{}, max: authFailGlobalMax, window: time.Minute},
+		pwChange:  &loginLimiter{attempts: map[string][]time.Time{}, max: loginMaxFails, window: loginWindow},
+		reveals:   &revealStore{items: map[string]revealItem{}},
+		flashes:   &flashStore{items: map[string]flashItem{}},
 	}
 	funcs := template.FuncMap{
 		"add": func(a, b int) int { return a + b },
@@ -140,7 +199,19 @@ func (s *Server) routes() {
 	staticSub, err := fs.Sub(staticFS, "static")
 	if err == nil {
 		fileServer := http.FileServer(http.FS(staticSub))
-		mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(fileServer)))
+		mux.Handle("GET /static/", cacheStatic(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rel := strings.TrimPrefix(r.URL.Path, "/static/")
+			if rel == "" || strings.HasSuffix(rel, "/") || !fs.ValidPath(rel) {
+				http.NotFound(w, r)
+				return
+			}
+			info, statErr := fs.Stat(staticSub, rel)
+			if statErr != nil || info.IsDir() {
+				http.NotFound(w, r)
+				return
+			}
+			http.StripPrefix("/static/", fileServer).ServeHTTP(w, r)
+		})))
 	}
 
 	// Auth.
@@ -255,8 +326,8 @@ func (s *Server) baseData(r *http.Request, sess *store.Session, title, nav strin
 		"TF":          s.tf(r),
 		"Admin":       "",
 		"CSRF":        "",
-		"Flash":       r.URL.Query().Get("ok"),
-		"FlashErr":    r.URL.Query().Get("err"),
+		"Flash":       s.flashes.take(r.URL.Query().Get("ok"), false),
+		"FlashErr":    s.flashes.take(r.URL.Query().Get("err"), true),
 		"OnlineCount": len(s.pool.Hub().OnlineIDs()),
 	}
 	if sess != nil {
@@ -283,23 +354,62 @@ func redirect(w http.ResponseWriter, r *http.Request, path string) {
 	http.Redirect(w, r, path, http.StatusSeeOther)
 }
 
-func withFlash(path, key, msg string) string {
+func withQuery(path, key, value string) string {
 	u, err := url.Parse(path)
 	if err != nil {
 		return path
 	}
 	q := u.Query()
-	q.Set(key, msg)
+	q.Set(key, value)
 	u.RawQuery = q.Encode()
 	return u.String()
 }
 
-func redirectOK(w http.ResponseWriter, r *http.Request, path, msg string) {
-	redirect(w, r, withFlash(path, "ok", msg))
+func (s *Server) redirectOK(w http.ResponseWriter, r *http.Request, path, msg string) {
+	token := s.flashes.put(msg, false)
+	redirect(w, r, withQuery(path, "ok", token))
 }
 
-func redirectErr(w http.ResponseWriter, r *http.Request, path, msg string) {
-	redirect(w, r, withFlash(path, "err", msg))
+func (s *Server) redirectErr(w http.ResponseWriter, r *http.Request, path, msg string) {
+	token := s.flashes.put(msg, true)
+	redirect(w, r, withQuery(path, "err", token))
+}
+
+const revealCookie = "ocu_reveal"
+
+func (s *Server) revealCookie(token string, expires time.Time) *http.Cookie {
+	return &http.Cookie{
+		Name: revealCookie, Value: token, Path: "/", HttpOnly: true, Secure: s.cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: int(time.Until(expires).Seconds()),
+	}
+}
+
+func (s *Server) clearRevealCookie() *http.Cookie {
+	return &http.Cookie{
+		Name: revealCookie, Value: "", Path: "/", HttpOnly: true, Secure: s.cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode, Expires: time.Unix(0, 0), MaxAge: -1,
+	}
+}
+
+func (s *Server) redirectWithReveal(w http.ResponseWriter, r *http.Request, path, token string, expires time.Time) {
+	http.SetCookie(w, s.revealCookie(token, expires))
+	redirect(w, r, path)
+}
+
+func (s *Server) takeReveal(w http.ResponseWriter, r *http.Request, sess *store.Session, kind string, targetID int64) string {
+	if sess == nil {
+		return ""
+	}
+	c, err := r.Cookie(revealCookie)
+	if err != nil || c.Value == "" {
+		return ""
+	}
+	value, ok := s.reveals.take(c.Value, sess.AdminID, kind, targetID)
+	http.SetCookie(w, s.clearRevealCookie())
+	if !ok {
+		return ""
+	}
+	return value
 }
 
 // --- Middleware --------------------------------------------------------------
@@ -312,6 +422,9 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
+		if s.requestIsHTTPS(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -422,7 +535,13 @@ func (s *Server) requireCSRF(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "no autorizado", http.StatusUnauthorized)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if err := r.ParseForm(); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				http.Error(w, "formulario demasiado grande", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "formulario inválido", http.StatusBadRequest)
 			return
 		}
@@ -464,12 +583,25 @@ func (s *Server) expiredCookie() *http.Cookie {
 type loginLimiter struct {
 	mu       sync.Mutex
 	attempts map[string][]time.Time
+	max      int
+	window   time.Duration
 }
 
 const (
-	loginWindow   = 10 * time.Minute
-	loginMaxFails = 8
+	loginWindow       = 10 * time.Minute
+	loginMaxFails     = 8
+	pairMaxAttempts   = 20  // per minute and client IP
+	pairGlobalMax     = 120 // per minute across all clients
+	authFailMax       = 60  // invalid API/WS credentials per minute and client IP
+	authFailGlobalMax = 300 // invalid API/WS credentials per minute globally
 )
+
+func (l *loginLimiter) limits() (int, time.Duration) {
+	if l.max > 0 && l.window > 0 {
+		return l.max, l.window
+	}
+	return loginMaxFails, loginWindow
+}
 
 func pruneTimes(list []time.Time, cutoff time.Time) []time.Time {
 	kept := list[:0]
@@ -481,14 +613,8 @@ func pruneTimes(list []time.Time, cutoff time.Time) []time.Time {
 	return kept
 }
 
-// reserve atomically records one login attempt before the password is checked.
-// Concurrent attempts cannot slip past the limit because checking and recording
-// happen under the same lock. Successful logins call reset to clear the counter.
-func (l *loginLimiter) reserve(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	cutoff := now.Add(-loginWindow)
+func (l *loginLimiter) pruneKeyLocked(key string, now time.Time, window time.Duration) []time.Time {
+	cutoff := now.Add(-window)
 	if len(l.attempts) > 512 {
 		for k, list := range l.attempts {
 			kept := pruneTimes(list, cutoff)
@@ -500,8 +626,43 @@ func (l *loginLimiter) reserve(key string) bool {
 		}
 	}
 	kept := pruneTimes(l.attempts[key], cutoff)
-	if len(kept) >= loginMaxFails {
+	if len(kept) == 0 {
+		delete(l.attempts, key)
+	} else {
 		l.attempts[key] = kept
+	}
+	return kept
+}
+
+// blocked reports whether the key is already at its failure limit.
+func (l *loginLimiter) blocked(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	max, window := l.limits()
+	kept := l.pruneKeyLocked(key, time.Now(), window)
+	return len(kept) >= max
+}
+
+// record appends a failure timestamp for key.
+func (l *loginLimiter) record(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, window := l.limits()
+	now := time.Now()
+	kept := l.pruneKeyLocked(key, now, window)
+	l.attempts[key] = append(kept, now)
+}
+
+// reserve atomically records one attempt before the credential is checked.
+// Concurrent attempts cannot slip past the limit because checking and recording
+// happen under the same lock. Successful logins call reset to clear the counter.
+func (l *loginLimiter) reserve(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	max, window := l.limits()
+	now := time.Now()
+	kept := l.pruneKeyLocked(key, now, window)
+	if len(kept) >= max {
 		return false
 	}
 	l.attempts[key] = append(kept, now)

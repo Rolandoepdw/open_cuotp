@@ -13,14 +13,51 @@ import (
 
 const sessionTTL = 7 * 24 * time.Hour
 
-// clientIP uses the TCP peer address only. Client-supplied forwarding headers
-// are ignored so a caller cannot rotate X-Forwarded-For to dodge throttling.
-func clientIP(r *http.Request) string {
+// peerIP returns the TCP peer address.
+func peerIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// clientIP resolves the real client IP. Forwarding headers are ignored by
+// default (anti-spoofing); when TRUSTED_PROXY_HOPS=N is configured, the
+// rightmost Nth X-Forwarded-For entry (appended by the trusted edge proxy)
+// is used instead of the shared proxy peer IP (SEC-05).
+func (s *Server) clientIP(r *http.Request) string {
+	peer := peerIP(r)
+	hops := s.cfg.TrustedProxyHops
+	if hops <= 0 {
+		return peer
+	}
+	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	if len(parts) < hops {
+		return peer
+	}
+	candidate := strings.TrimSpace(parts[len(parts)-hops])
+	if net.ParseIP(candidate) == nil {
+		return peer
+	}
+	return candidate
+}
+
+func firstHeaderValue(raw string) string {
+	if i := strings.IndexByte(raw, ','); i >= 0 {
+		raw = raw[:i]
+	}
+	return strings.TrimSpace(raw)
+}
+
+func (s *Server) requestIsHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(s.cfg.PublicURL), "https://") {
+		return true
+	}
+	return s.cfg.TrustedProxyHops > 0 && strings.EqualFold(firstHeaderValue(r.Header.Get("X-Forwarded-Proto")), "https")
 }
 
 func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
@@ -34,21 +71,35 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "page_login", data)
 }
 
+const maxLoginBody = 8 << 10
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "formulario inválido", http.StatusBadRequest)
-		return
-	}
-	username := strings.TrimSpace(r.PostForm.Get("username"))
-	password := r.PostForm.Get("password")
-	key := clientIP(r)
+	key := s.clientIP(r)
 	data := s.baseData(r, nil, "Entrar", "")
-	data["Username"] = username
+	// Check the limiter before reading/allocating the body (locked requests
+	// return 429 without reading it, SEC-06).
 	if !s.login.reserve(key) {
 		data["Error"] = "Demasiados intentos fallidos. Espera unos minutos antes de volver a intentar."
 		s.render(w, r, http.StatusTooManyRequests, "page_login", data)
 		return
 	}
+	if r.ContentLength > maxLoginBody {
+		http.Error(w, "solicitud demasiado grande", http.StatusRequestEntityTooLarge)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
+	if err := r.ParseForm(); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "solicitud demasiado grande", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "formulario inválido", http.StatusBadRequest)
+		return
+	}
+	username := strings.TrimSpace(r.PostForm.Get("username"))
+	password := r.PostForm.Get("password")
+	data["Username"] = username
 	admin, err := s.st.AuthenticateAdmin(r.Context(), username, password)
 	if errors.Is(err, store.ErrInvalidCredentials) {
 		data["Error"] = "Usuario o contraseña incorrectos."
@@ -78,5 +129,5 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		_ = s.st.DeleteSession(r.Context(), c.Value)
 	}
 	http.SetCookie(w, s.expiredCookie())
-	redirect(w, r, withFlash("/login", "ok", "Sesión cerrada."))
+	s.redirectOK(w, r, "/login", "Sesión cerrada.")
 }

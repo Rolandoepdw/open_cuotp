@@ -118,11 +118,14 @@ func TestAuditPRGOneTimeSecrets(t *testing.T) {
 	}
 	appID := apps[0].ID
 	apiKey := mustMatch(t, `id="api-key-value"[^>]*>([^<]+)<`, createdBody)
-	if !strings.Contains(afterCreateURL, "reveal=") {
-		t.Fatalf("PRG redirect missing reveal token: %s", afterCreateURL)
+	if strings.Contains(afterCreateURL, "reveal=") {
+		t.Fatalf("PRG redirect must not put reveal token in URL: %s", afterCreateURL)
 	}
-	// Re-GET the exact reveal URL: token was consumed, key must not reappear and
-	// the app must not be created again.
+	if !strings.HasSuffix(afterCreateURL, fmt.Sprintf("/apps/%d", appID)) {
+		t.Fatalf("PRG redirect target = %s", afterCreateURL)
+	}
+	// Re-GET the clean reveal URL: the HttpOnly one-time cookie was consumed,
+	// the key must not reappear and the app must not be created again.
 	revealPath := strings.TrimPrefix(afterCreateURL, env.ts.URL)
 	_, body2 := env.get(revealPath)
 	if strings.Contains(body2, apiKey) {

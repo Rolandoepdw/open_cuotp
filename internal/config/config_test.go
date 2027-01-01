@@ -6,7 +6,7 @@ func clearConfigEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
 		"PORT", "HOST", "DATABASE_PATH", "ADMIN_USERNAME", "ADMIN_PASSWORD",
-		"PUBLIC_URL", "COOKIE_SECURE", "RETENTION_DAYS",
+		"PUBLIC_URL", "COOKIE_SECURE", "RETENTION_DAYS", "OTP_SECRET", "TRUSTED_PROXY_HOPS",
 	} {
 		t.Setenv(k, "")
 	}
@@ -24,25 +24,32 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.RetentionDays != 90 {
 		t.Fatalf("RetentionDays=%d, want default 90", cfg.RetentionDays)
 	}
-	if cfg.CookieSecure {
-		t.Fatal("CookieSecure should default to false without an https PUBLIC_URL")
+	if cfg.TrustedProxyHops != 0 {
+		t.Fatalf("TrustedProxyHops=%d, want default 0", cfg.TrustedProxyHops)
+	}
+	if !cfg.CookieSecure {
+		t.Fatal("CookieSecure must fail closed (true) when no plain-http PUBLIC_URL is configured")
 	}
 }
 
-func TestLoadRetentionAndPublicURLOverrides(t *testing.T) {
+func TestLoadCookieSecureAndProxyOverrides(t *testing.T) {
 	clearConfigEnv(t)
-	t.Setenv("RETENTION_DAYS", "30")
-	t.Setenv("PUBLIC_URL", "https://otp.example.test/")
-	t.Setenv("ADMIN_PASSWORD", "secret")
-	cfg := Load()
-	if cfg.RetentionDays != 30 {
-		t.Fatalf("RetentionDays=%d, want 30", cfg.RetentionDays)
+	t.Setenv("PUBLIC_URL", "http://localhost:8080")
+	t.Setenv("TRUSTED_PROXY_HOPS", "1")
+	if Load().CookieSecure {
+		t.Fatal("explicit http:// PUBLIC_URL should allow local non-Secure cookies")
 	}
+	t.Setenv("COOKIE_SECURE", "true")
+	if !Load().CookieSecure {
+		t.Fatal("explicit COOKIE_SECURE=true must win")
+	}
+	t.Setenv("PUBLIC_URL", "https://otp.example.test/")
+	cfg := Load()
 	if cfg.PublicURL != "https://otp.example.test" {
 		t.Fatalf("PublicURL=%q, trailing slash not trimmed", cfg.PublicURL)
 	}
-	if !cfg.CookieSecure {
-		t.Fatal("CookieSecure should follow https PUBLIC_URL when unset")
+	if cfg.TrustedProxyHops != 1 {
+		t.Fatalf("TrustedProxyHops=%d, want 1", cfg.TrustedProxyHops)
 	}
 }
 

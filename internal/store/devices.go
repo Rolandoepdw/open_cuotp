@@ -217,11 +217,11 @@ func (s *Store) SetPairingCode(ctx context.Context, deviceID int64, codeHash str
 	return nil
 }
 
-// FindDeviceByPairingCode returns the device owning a valid, unexpired code.
-func (s *Store) FindDeviceByPairingCode(ctx context.Context, code string) (Device, error) {
-	hash := otp.HashPairingCode(code)
+// FindDeviceByPairingCodeHash returns the device owning a valid, unexpired
+// keyed pairing-code hash (SEC-11: callers compute otp.HashPairingCodeWithSecret).
+func (s *Store) FindDeviceByPairingCodeHash(ctx context.Context, codeHash string) (Device, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+deviceColumns+` FROM devices
-		WHERE pairing_code_hash = ? AND pairing_expires_at > ?`, hash, s.nowMs())
+		WHERE pairing_code_hash = ? AND pairing_expires_at > ?`, codeHash, s.nowMs())
 	d, err := scanDevice(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, ErrNotFound
@@ -229,13 +229,29 @@ func (s *Store) FindDeviceByPairingCode(ctx context.Context, code string) (Devic
 	return d, err
 }
 
-// CompletePairing atomically consumes a valid unexpired pairing code, rotates
-// the device token (hash), activates the device and records worker metadata.
+// ClearExpiredPairingCodes removes pairing hashes whose TTL elapsed so stale
+// verifiers are not kept at rest.
+func (s *Store) ClearExpiredPairingCodes(ctx context.Context, nowMs int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET pairing_code_hash = NULL, pairing_expires_at = NULL, updated_at = ?
+		WHERE pairing_code_hash IS NOT NULL AND pairing_expires_at IS NOT NULL AND pairing_expires_at <= ?`, nowMs, nowMs)
+	return err
+}
+
+// CompletePairing atomically consumes a valid unexpired pairing-code hash,
+// rotates the device token (hash), activates the device and records worker
+// metadata. A read-only pre-check avoids a SQLite write lock for wrong codes.
 // Concurrent or repeated uses of the same code fail with ErrNotFound because
-// the code hash is part of the UPDATE predicate.
-func (s *Store) CompletePairing(ctx context.Context, code, tokenHash, model, androidVersion, appVersion string) (Device, error) {
+// the code hash is still part of the conditional UPDATE predicate.
+func (s *Store) CompletePairing(ctx context.Context, codeHash, tokenHash, model, androidVersion, appVersion string) (Device, error) {
 	now := s.nowMs()
-	codeHash := otp.HashPairingCode(code)
+	var exists int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM devices WHERE pairing_code_hash = ? AND pairing_expires_at > ?`, codeHash, now).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Device{}, ErrNotFound
+	}
+	if err != nil {
+		return Device{}, err
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE devices SET
 		token_hash = ?, status = 'active', pairing_code_hash = NULL, pairing_expires_at = NULL,
 		paired_at = ?, model = ?, android_version = ?, app_version = ?, updated_at = ?

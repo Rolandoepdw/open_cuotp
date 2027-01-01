@@ -33,7 +33,7 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := current
-	fail := func(msg string) { redirectErr(w, r, "/settings", msg) }
+	fail := func(msg string) { s.redirectErr(w, r, "/settings", msg) }
 	intField := func(name string) (int, bool) {
 		v, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(name)))
 		if err != nil {
@@ -88,10 +88,10 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "error interno", http.StatusInternalServerError)
 			return
 		}
-		redirectErr(w, r, "/settings", err.Error())
+		s.redirectErr(w, r, "/settings", err.Error())
 		return
 	}
-	redirectOK(w, r, "/settings", "Ajustes guardados.")
+	s.redirectOK(w, r, "/settings", "Ajustes guardados.")
 }
 
 func (s *Server) handlePasswordUpdate(w http.ResponseWriter, r *http.Request) {
@@ -103,22 +103,28 @@ func (s *Server) handlePasswordUpdate(w http.ResponseWriter, r *http.Request) {
 	current := r.PostFormValue("current_password")
 	newPass := r.PostFormValue("new_password")
 	confirm := r.PostFormValue("confirm_password")
-	if len(newPass) < 8 {
-		redirectErr(w, r, "/settings", "La nueva contraseña debe tener al menos 8 caracteres.")
+	if newPass != confirm {
+		s.redirectErr(w, r, "/settings", "La nueva contraseña y su confirmación no coinciden.")
 		return
 	}
-	if newPass != confirm {
-		redirectErr(w, r, "/settings", "La nueva contraseña y su confirmación no coinciden.")
+	if err := store.ValidateAdminPassword(sess.Username, newPass); err != nil {
+		s.redirectErr(w, r, "/settings", err.Error())
+		return
+	}
+	key := "pw:" + strconv.FormatInt(sess.AdminID, 10) + ":" + s.clientIP(r)
+	if !s.pwChange.reserve(key) {
+		s.redirectErr(w, r, "/settings", "Demasiados intentos fallidos. Espera unos minutos antes de volver a intentar.")
 		return
 	}
 	if _, err := s.st.AuthenticateAdmin(r.Context(), sess.Username, current); err != nil {
-		redirectErr(w, r, "/settings", "La contraseña actual no es correcta.")
+		s.redirectErr(w, r, "/settings", "La contraseña actual no es correcta.")
 		return
 	}
+	s.pwChange.reset(key)
 	if err := s.st.UpdateAdminPassword(r.Context(), sess.AdminID, newPass); err != nil {
-		redirectErr(w, r, "/settings", err.Error())
+		s.redirectErr(w, r, "/settings", err.Error())
 		return
 	}
 	http.SetCookie(w, s.expiredCookie())
-	redirect(w, r, withFlash("/login", "ok", "Contraseña actualizada. Inicia sesión de nuevo."))
+	s.redirectOK(w, r, "/login", "Contraseña actualizada. Inicia sesión de nuevo.")
 }

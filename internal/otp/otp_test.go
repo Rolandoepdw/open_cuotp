@@ -1,6 +1,7 @@
 package otp
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -158,15 +159,29 @@ func TestTokensAndPairingCodes(t *testing.T) {
 		t.Fatal("bad device token")
 	}
 
-	formatted, canonical, codeHash := GeneratePairingCode()
+	formatted, canonical := GeneratePairingCode()
 	if len(formatted) != 9 || formatted[4] != '-' {
 		t.Fatalf("formatted code = %q", formatted)
 	}
 	if NormalizePairingCode(" "+strings.ToLower(formatted[:4])+" "+formatted[5:]+" ") != canonical {
 		t.Fatal("normalization mismatch")
 	}
-	if HashPairingCode(formatted) != codeHash {
+	secret := []byte("01234567890123456789012345678901")
+	if HashPairingCodeWithSecret(secret, formatted) != HashPairingCodeWithSecret(secret, " "+strings.ToLower(formatted[:4])+" "+formatted[5:]+" ") {
 		t.Fatal("pairing hash mismatch")
+	}
+	if HashPairingCodeWithSecret(secret, formatted) == HashPairingCodeWithSecret([]byte("another-secret-0123456789012345"), formatted) {
+		t.Fatal("pairing hash must depend on the secret")
+	}
+	if _, err := DecodeMasterSecret("not-base64!!"); err == nil {
+		t.Fatal("invalid OTP_SECRET must fail")
+	}
+	valid := base64.RawStdEncoding.EncodeToString(secret)
+	if got, err := DecodeMasterSecret(valid); err != nil || string(got) != string(secret) {
+		t.Fatalf("DecodeMasterSecret failed: %v", err)
+	}
+	if _, err := DecodeMasterSecret(base64.StdEncoding.EncodeToString([]byte("short"))); err == nil {
+		t.Fatal("short OTP_SECRET must fail")
 	}
 	if NewID("otp") == NewID("otp") || !strings.HasPrefix(NewID("otp"), "otp_") {
 		t.Fatal("NewID should be unique with prefix")

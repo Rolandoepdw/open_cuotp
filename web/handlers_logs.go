@@ -237,7 +237,7 @@ func (s *Server) handleLogDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrConflict) {
-		redirectErr(w, r, "/logs/"+id, "No se puede eliminar: la solicitud aún está en curso.")
+		s.redirectErr(w, r, "/logs/"+id, "No se puede eliminar: la solicitud aún está en curso.")
 		return
 	}
 	if err != nil {
@@ -245,5 +245,5 @@ func (s *Server) handleLogDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-	redirectOK(w, r, "/logs", "Registro eliminado.")
+	s.redirectOK(w, r, "/logs", "Registro eliminado.")
 }
