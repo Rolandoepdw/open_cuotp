@@ -339,16 +339,18 @@
 - `[x]` **Higiene/historia:** segunda reescritura para anonimizar seriales ADB y rutas
   locales; escaneo de todos los blobs sin teléfonos no ficticios ni esos datos;
   `check_hygiene.py` ampliado; `hygiene OK: 194 tracked files checked`.
-- `[ ]` **Tras hacer público el repo:** activar secret scanning + push protection,
-  private vulnerability reporting y automated security fixes (comandos en
-  `docs/audits/2027-01-01/JUDGE-RESOLUTION.md`); README raíz pendiente del otro
-  agente; migrar a compileSdk 37/dependencias tras instalar v1.0.5; rotar contraseña admin ≥12 si aplica;
-  instalar APK v1.0.5 en los teléfonos.- `[x]` **Android v1.0.6 / compileSdk 37 (1 ene 2027):** `compileSdk = 37` con
+- `[x]` **Contraseña admin:** rotada por el dueño (≥12) el 1 ene 2027.
+- `[ ]` **Pendientes:** README raíz (otro agente; aún desactualizado); revisar/decidir
+  PR #10 de Dependabot (CI verde) después de instalar v1.0.6 en el Redmi 15; el
+  Redmi 15 queda pendiente de instalar v1.0.6 por el dueño.
+- `[x]` **Android v1.0.6 / compileSdk 37 (1 ene 2027):** `compileSdk = 37` con
   `minSdk = 26` y `targetSdk = 36` sin cambios, sin actualizar dependencias de
   ejecución; 24 tests JVM, lint bloqueante y release firmado OK. Instalado en Redmi 8
   (Android 10): `versionCode=7`/`versionName=1.0.6`, worker foreground y `/healthz`
   con 2 dispositivos. Redmi 15 pendiente de instalar por el dueño. CI instala
   plataformas 37.0/37.2 y build-tools 37.0.0; run `53189995001` verde.
-- `[ ]` **Repo aún privado:** los ajustes de seguridad que requieren visibilidad
-  pública (secret scanning + push protection, private vulnerability reporting,
-  automated security fixes) siguen pendientes de ejecutar tras hacerlo público.
+- `[x]` **Repo PUBLIC y ajustes de seguridad aplicados (1 ene 2027):** secret
+  scanning + push protection, Dependabot alerts/automated security fixes, private
+  vulnerability reporting y CodeQL (Go run `53192727453` verde, 0 alertas).
+  PR #10 de Dependabot (Android minor/patch) abierto y verde para revisar tras
+  instalar v1.0.6 en Redmi 15.
