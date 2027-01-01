@@ -221,6 +221,33 @@ func (s *Server) handleDeviceLivePartial(w http.ResponseWriter, r *http.Request)
 	s.notFound(w, r)
 }
 
+func (s *Server) handleDevicePairingPartial(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.notFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	dev, err := s.st.GetDevice(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.notFound(w, r)
+			return
+		}
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	now := time.Now()
+	data := s.baseData(r, sessionFrom(r), dev.Name, "devices")
+	data["Device"] = dev
+	data["PairingURL"] = s.publicBaseURL(r)
+	data["PairingWSURL"] = toWSURL(s.publicBaseURL(r)) + "/ws/worker"
+	data["PairingPending"] = dev.PairingExpiresAt != nil && *dev.PairingExpiresAt > now.UnixMilli()
+	data["OnlineCount"] = len(s.pool.Hub().OnlineIDs())
+	data["IsPartial"] = true
+	s.render(w, r, http.StatusOK, "pairing_live_partial", data)
+}
+
 func (s *Server) handleDeviceSimsPartial(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

@@ -142,18 +142,18 @@
       </div>
     </div>
     {{if .ByApp}}
-    <div class="table-wrap">
-      <table class="table">
+    <div class="table-wrap table-cards">
+      <table class="table table-responsive">
         <thead><tr><th>App</th><th>Solicitudes</th><th>Verificados</th><th>Enviados</th><th>Entrega</th><th>Gasto CUP</th></tr></thead>
         <tbody>
           {{range .ByApp}}
           <tr>
-            <td><a class="row-link" href="/metrics?app={{.App.ID}}&from={{$.FFrom}}&to={{$.FTo}}"><strong>{{.App.Name}}</strong></a>{{if not .App.IsActive}} <span class="chip neutral">inactiva</span>{{end}}</td>
-            <td>{{.M.Requests}}</td>
-            <td>{{.M.Verified}} <span class="muted">· {{$.TF.Rate .M.Verified .M.Sent}} de enviados</span></td>
-            <td>{{.M.Sent}}</td>
-            <td>{{$.TF.Rate .M.Delivered .M.Sent}}</td>
-            <td class="mono">{{$.TF.CUP .M.CostCUP}}</td>
+            <td data-label="App" class="cell-wide"><a class="row-link" href="/metrics?app={{.App.ID}}&from={{$.FFrom}}&to={{$.FTo}}"><strong>{{.App.Name}}</strong></a>{{if not .App.IsActive}} <span class="chip neutral">inactiva</span>{{end}}</td>
+            <td data-label="Solicitudes">{{.M.Requests}}</td>
+            <td data-label="Verificados">{{.M.Verified}} <span class="muted">· {{$.TF.Rate .M.Verified .M.Sent}} de enviados</span></td>
+            <td data-label="Enviados">{{.M.Sent}}</td>
+            <td data-label="Entrega">{{$.TF.Rate .M.Delivered .M.Sent}}</td>
+            <td data-label="Gasto CUP" class="mono">{{$.TF.CUP .M.CostCUP}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -172,17 +172,17 @@
       </div>
     </div>
     {{if .BySIM}}
-    <div class="table-wrap">
-      <table class="table">
+    <div class="table-wrap table-cards">
+      <table class="table table-responsive">
         <thead><tr><th>Teléfono / SIM</th><th>Enviados</th><th>Entregados</th><th>Gasto saldo</th><th>Gasto CUP</th></tr></thead>
         <tbody>
           {{range .BySIM}}
           <tr>
-            <td><strong>{{if .DeviceName}}{{.DeviceName}}{{else}}—{{end}}</strong><div class="cell-sub mono">{{if .PhoneNumber}}{{$.TF.Phone .PhoneNumber}}{{else}}Sin número{{end}}</div></td>
-            <td>{{.Sent}}</td>
-            <td>{{.Delivered}} <span class="muted">· {{$.TF.Rate .Delivered .Sent}}</span></td>
-            <td class="mono">{{$.TF.Saldo .CostSaldo}}</td>
-            <td class="mono">{{$.TF.CUP .CostCUP}}</td>
+            <td data-label="Teléfono / SIM" class="cell-wide"><strong>{{if .DeviceName}}{{.DeviceName}}{{else}}-{{end}}</strong><div class="cell-sub mono">{{if .PhoneNumber}}{{$.TF.Phone .PhoneNumber}}{{else}}Sin número{{end}}</div></td>
+            <td data-label="Enviados">{{.Sent}}</td>
+            <td data-label="Entregados">{{.Delivered}} <span class="muted">· {{$.TF.Rate .Delivered .Sent}}</span></td>
+            <td data-label="Gasto saldo" class="mono">{{$.TF.Saldo .CostSaldo}}</td>
+            <td data-label="Gasto CUP" class="mono">{{$.TF.CUP .CostCUP}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -202,17 +202,17 @@
     </div>
   </div>
   {{if .ByDevice}}
-  <div class="table-wrap">
-    <table class="table">
+  <div class="table-wrap table-cards">
+    <table class="table table-responsive">
       <thead><tr><th>Teléfono</th><th>Enviados</th><th>Entregados</th><th>Gasto saldo</th><th>Gasto CUP</th></tr></thead>
       <tbody>
         {{range .ByDevice}}
         <tr>
-          <td><strong>{{.DeviceName}}</strong></td>
-          <td>{{.Sent}}</td>
-          <td>{{.Delivered}} <span class="muted">· {{$.TF.Rate .Delivered .Sent}}</span></td>
-          <td class="mono">{{$.TF.Saldo .CostSaldo}}</td>
-          <td class="mono">{{$.TF.CUP .CostCUP}}</td>
+          <td data-label="Teléfono" class="cell-wide"><strong>{{.DeviceName}}</strong></td>
+          <td data-label="Enviados">{{.Sent}}</td>
+          <td data-label="Entregados">{{.Delivered}} <span class="muted">· {{$.TF.Rate .Delivered .Sent}}</span></td>
+          <td data-label="Gasto saldo" class="mono">{{$.TF.Saldo .CostSaldo}}</td>
+          <td data-label="Gasto CUP" class="mono">{{$.TF.CUP .CostCUP}}</td>
         </tr>
         {{end}}
       </tbody>

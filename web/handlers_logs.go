@@ -228,3 +228,22 @@ func (s *Server) handleLogDetail(w http.ResponseWriter, r *http.Request) {
 	data["Attempts"] = views
 	s.render(w, r, http.StatusOK, "page_log_detail", data)
 }
+
+func (s *Server) handleLogDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.st.DeleteOTPRequest(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	}
+	if errors.Is(err, store.ErrConflict) {
+		redirectErr(w, r, "/logs/"+id, "No se puede eliminar: la solicitud aún está en curso.")
+		return
+	}
+	if err != nil {
+		slog.Error("delete log request failed", "id", id, "err", err)
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	redirectOK(w, r, "/logs", "Registro eliminado.")
+}

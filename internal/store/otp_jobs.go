@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 )
 
@@ -414,8 +415,16 @@ func (s *Store) MarkAttemptSent(ctx context.Context, attemptID string, sentResul
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	if n, _ := res.RowsAffected(); n > 0 {
+		return true, nil
+	}
+	// Idempotent replay of an already-sent attempt: still reconcile the raw
+	// SENT code if a corrected value arrives (e.g. old worker sent 0 because the
+	// DELIVERED receipt beat the SENT broadcast and now replays the real code).
+	_, err = s.db.ExecContext(ctx, `UPDATE sms_attempts SET sent_result_code = ?
+		WHERE id = ? AND status = 'sent' AND (sent_result_code IS NULL OR sent_result_code != ?)`,
+		sentResultCode, attemptID, sentResultCode)
+	return false, err
 }
 
 // SetAttemptDeliveryResult stores the raw delivery receipt code.
@@ -695,6 +704,26 @@ func (s *Store) RecoverOrphanedQueuedJobs(ctx context.Context, now int64) error 
 			  AND id IN (SELECT otp_request_id FROM sms_jobs WHERE status = 'failed' AND failure_stage = 'dispatch' AND failure_code = 'server_restart')`, now)
 		return err
 	})
+}
+
+// DeleteOTPRequest removes a terminal OTP request with its job/attempts
+// (FK cascade). Pending requests or jobs still queued are rejected with
+// ErrConflict so in-flight reservations and worker handshakes stay coherent.
+func (s *Store) DeleteOTPRequest(ctx context.Context, id string) error {
+	var reqStatus, jobStatus string
+	err := s.db.QueryRowContext(ctx, `SELECT o.status, j.status FROM otp_requests o
+		JOIN sms_jobs j ON j.otp_request_id = o.id WHERE o.id = ?`, id).Scan(&reqStatus, &jobStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if reqStatus == "pending" || jobStatus == "queued" {
+		return fmt.Errorf("%w: la solicitud aún está en curso", ErrConflict)
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM otp_requests WHERE id = ?`, id)
+	return err
 }
 
 // PurgeOldOTPRequests deletes terminal OTP requests older than cutoffMs along

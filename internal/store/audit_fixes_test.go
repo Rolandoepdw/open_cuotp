@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -403,6 +404,79 @@ func TestAuditMaxEffectiveSMSCostForApp(t *testing.T) {
 	got, err = s.MaxEffectiveSMSCostForApp(ctx, settings, appA.ID)
 	if err != nil || got != 50 {
 		t.Fatalf("eligible override cost = %v err=%v, want 50", got, err)
+	}
+}
+
+func TestAuditLateSentReconcilesRawCodeOnAlreadySentAttempt(t *testing.T) {
+	ctx := context.Background()
+	s, now := newTestStore(t)
+	app, _, _ := s.CreateApp(ctx, "KHouse")
+	dev, sim := auditAddSim(t, s, "Dev", "+5355557601", true, true, &app.ID)
+	_, _ = s.SetDeviceStatus(ctx, dev.ID, "active")
+	_, jobID := auditInsertJob(t, s, app.ID, "+5355557600", "raw-1", now.UnixMilli()+60_000)
+	att := &SMSAttempt{JobID: jobID, SimID: sim.ID, DeviceID: dev.ID}
+	if err := s.CreateAttempt(ctx, att); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.MarkAttemptSent(ctx, att.ID, 0, now.UnixMilli()); err != nil || !ok {
+		t.Fatalf("first sent: ok=%v err=%v", ok, err)
+	}
+	// Replay with corrected raw code is idempotent for state (returns false) but
+	// reconciles the stored raw code.
+	if ok, err := s.MarkAttemptSent(ctx, att.ID, -1, now.UnixMilli()); err != nil || ok {
+		t.Fatalf("replay sent: ok=%v err=%v, want false nil", ok, err)
+	}
+	got, _ := s.GetAttempt(ctx, att.ID)
+	if got.Status != "sent" || got.SentResultCode == nil || *got.SentResultCode != -1 {
+		t.Fatalf("raw code not reconciled: %+v", got)
+	}
+}
+
+func TestAuditDeleteOTPRequestTerminalOnly(t *testing.T) {
+	ctx := context.Background()
+	s, now := newTestStore(t)
+	app, _, _ := s.CreateApp(ctx, "KHouse")
+	dev, sim := auditAddSim(t, s, "Dev", "+5355557605", true, true, &app.ID)
+	_, _ = s.SetDeviceStatus(ctx, dev.ID, "active")
+
+	pendingOTP, _ := auditInsertJob(t, s, app.ID, "+5355557606", "pending-del", now.UnixMilli()+60_000)
+	if err := s.DeleteOTPRequest(ctx, pendingOTP); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete pending: err=%v, want ErrConflict", err)
+	}
+	if _, err := s.GetOTPRequest(ctx, pendingOTP); err != nil {
+		t.Fatalf("pending request must survive rejected delete: %v", err)
+	}
+
+	terminalOTP, terminalJob := auditInsertJob(t, s, app.ID, "+5355557607", "terminal-del", now.UnixMilli()+60_000)
+	att := &SMSAttempt{JobID: terminalJob, SimID: sim.ID, DeviceID: dev.ID}
+	if err := s.CreateAttempt(ctx, att); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.MarkJobSent(ctx, terminalJob, sim.ID, dev.ID, false, 2, 11.11, now.UnixMilli()); err != nil || !ok {
+		t.Fatalf("mark sent: ok=%v err=%v", ok, err)
+	}
+	// Sent but still pending verification: it is not terminal yet.
+	if err := s.DeleteOTPRequest(ctx, terminalOTP); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete sent-pending request: err=%v, want ErrConflict", err)
+	}
+	if _, err := s.MarkOTPVerified(ctx, terminalOTP, now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteOTPRequest(ctx, terminalOTP); err != nil {
+		t.Fatalf("delete terminal: %v", err)
+	}
+	if _, err := s.GetOTPRequest(ctx, terminalOTP); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted request still present: err=%v", err)
+	}
+	if _, err := s.GetJob(ctx, terminalJob); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("job did not cascade: err=%v", err)
+	}
+	var attempts int
+	if err := s.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sms_attempts WHERE id = ?`, att.ID).Scan(&attempts); err != nil || attempts != 0 {
+		t.Fatalf("attempt did not cascade: count=%d err=%v", attempts, err)
+	}
+	if err := s.DeleteOTPRequest(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete missing: err=%v, want ErrNotFound", err)
 	}
 }
 
