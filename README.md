@@ -323,3 +323,9 @@ docs/egm/               checklist, contratos y revisión EGM
    costo). **Métricas**: exporta CSV por rango para estimar gasto real.
 5. **Ajustes**: sube o baja cooldowns, cuotas y topes según demanda y disponibilidad de
    teléfonos; el interruptor global corta todo en emergencias.
+
+## Contribuir y seguridad
+
+- [Guía para contribuir](CONTRIBUTING.md)
+- [Política de seguridad](SECURITY.md)
+- [Licencia MIT](LICENSE)
