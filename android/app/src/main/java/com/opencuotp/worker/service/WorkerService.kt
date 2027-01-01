@@ -20,6 +20,7 @@ import com.opencuotp.worker.R
 import com.opencuotp.worker.data.JobStore
 import com.opencuotp.worker.data.LocalJob
 import com.opencuotp.worker.data.Prefs
+import com.opencuotp.worker.net.UrlTools
 import com.opencuotp.worker.net.Wire
 import com.opencuotp.worker.sms.SmsSender
 import com.opencuotp.worker.ui.MainActivity
@@ -297,6 +298,14 @@ class WorkerService : Service() {
         val url = prefs.wsUrl
         val token = prefs.deviceToken
         if (url.isEmpty() || token.isEmpty()) return
+        if (!UrlTools.isValidPairingWsUrl(prefs.serverUrl, url)) {
+            WorkerLog.add("Configuración del servidor inconsistente; desvincula y empareja de nuevo")
+            WorkerLog.updateStatus("Configuración inválida")
+            heartbeatJob?.cancel()
+            reconnectJob?.cancel()
+            stopSelf()
+            return
+        }
         val attemptId: Long
         synchronized(this) {
             if (connected || connecting || prefs.authRejected) return
@@ -609,6 +618,8 @@ class WorkerService : Service() {
      * phone even if the SENT broadcast was delayed or lost. Keep them
      * non-terminal (late SENT/DELIVERED receipts still resolve them) and only
      * refresh updated_at so later sweeps do not log the same row every tick.
+     * JobStore.prune ages ambiguous rows by created_at, so this refresh cannot
+     * keep them past the 24h bound.
      */
     private fun sweepStaleSending() {
         val stale = jobStore.listStaleSending(System.currentTimeMillis() - STALE_SENDING_MS)

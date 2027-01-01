@@ -14,8 +14,8 @@ android {
         applicationId = "com.opencuotp.worker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
     }
 
     buildTypes {
@@ -26,7 +26,8 @@ android {
         release {
             isMinifyEnabled = false
             // Release signing is wired from android/keystore.properties when present
-            // (the keystore itself is git-ignored).
+            // (the keystore itself is git-ignored). Without it the release APK stays
+            // unsigned; never fall back to the debug signing key.
             val keystorePropsFile = rootProject.file("keystore.properties")
             if (keystorePropsFile.exists()) {
                 val props = Properties()
@@ -40,8 +41,6 @@ android {
                     }
                 }
                 signingConfig = signingConfigs.getByName("release")
-            } else {
-                signingConfig = signingConfigs.getByName("debug")
             }
         }
     }
@@ -52,7 +51,7 @@ android {
     }
 
     lint {
-        abortOnError = false
+        abortOnError = true
     }
 }
 

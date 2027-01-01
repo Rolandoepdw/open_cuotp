@@ -27,7 +27,9 @@ import com.google.android.material.textfield.TextInputEditText
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.opencuotp.worker.R
+import com.opencuotp.worker.data.JobStore
 import com.opencuotp.worker.data.Prefs
+import com.opencuotp.worker.net.QrPayload
 import com.opencuotp.worker.net.UrlTools
 import com.opencuotp.worker.service.WorkerLog
 import com.opencuotp.worker.service.WorkerService
@@ -245,28 +247,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleQrPayload(contents: String) {
-        try {
-            val obj = JSONObject(contents)
-            val url = UrlTools.normalizeBaseUrl(obj.optString("url"))
-            val code = formatPairingCode(obj.optString("code"))
-            if (url.isEmpty() || code.isEmpty()) {
-                showMessage("El QR no trae una URL y un código válidos.", true)
-                return
-            }
-            etServerUrl.setText(url)
-            etCode.setText(code)
-            startPairing()
-        } catch (_: Exception) {
-            // Also accept a plain URL if it embeds ?code=XXXX-XXXX
-            val normalized = UrlTools.normalizeBaseUrl(contents)
-            if (normalized.isNotEmpty() && contents.contains("code=")) {
-                etServerUrl.setText(normalized.substringBefore("?code="))
-                etCode.setText(formatPairingCode(contents.substringAfter("code=")))
-                startPairing()
-            } else {
-                showMessage("QR no reconocido. Usa el código manual del panel.", true)
-            }
+        val parsed = QrPayload.parse(contents)
+        if (parsed == null) {
+            showMessage("QR no reconocido. Usa el código manual del panel.", true)
+            return
         }
+        etServerUrl.setText(parsed.url)
+        etCode.setText(parsed.code)
+        val origin = UrlTools.origin(parsed.url).ifEmpty { parsed.url }
+        AlertDialog.Builder(this)
+            .setTitle("¿Emparejar con este servidor?")
+            .setMessage(
+                "Servidor: $origin\nCódigo: ${parsed.code}\n\n" +
+                    "Al emparejar, este servidor podrá controlar el envío de SMS desde este teléfono, " +
+                    "incluidos números arbitrarios. Verifica que es tu servidor OpenCuOTP antes de continuar."
+            )
+            .setPositiveButton("Emparejar") { _, _ -> startPairing() }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun startPairing() {
@@ -277,11 +275,15 @@ class MainActivity : AppCompatActivity() {
             showMessage("URL inválida. Ejemplo: https://tu-servicio.up.railway.app", true)
             return
         }
+        if (!UrlTools.isValidBaseUrl(base)) {
+            showMessage("URL inválida. Usa solo el origen, sin ruta ni parámetros.", true)
+            return
+        }
         if (!isDebuggable() && base.startsWith("http://")) {
             showMessage("El APK de producción exige https:// (o wss://).", true)
             return
         }
-        val code = formatPairingCode(etCode.text?.toString().orEmpty())
+        val code = QrPayload.formatCode(etCode.text?.toString().orEmpty())
         if (code.replace("-", "").length != 8) {
             showMessage("El código tiene 8 caracteres, formato XXXX-XXXX.", true)
             return
@@ -293,6 +295,8 @@ class MainActivity : AppCompatActivity() {
             setBusy(false)
             outcome.fold(
                 onSuccess = { data ->
+                    stopService(Intent(this@MainActivity, WorkerService::class.java))
+                    clearLocalJobs()
                     prefs.savePairing(base, data.wsUrl, data.token, data.deviceId, data.deviceName, data.heartbeatMs)
                     etCode.setText("")
                     WorkerLog.add("Emparejado con ${data.deviceName}")
@@ -306,6 +310,19 @@ class MainActivity : AppCompatActivity() {
                     refreshUi()
                 }
             )
+        }
+    }
+
+    private fun clearLocalJobs() {
+        try {
+            val store = JobStore(this)
+            try {
+                store.clearAll()
+            } finally {
+                store.close()
+            }
+        } catch (e: Exception) {
+            WorkerLog.add("No se pudo limpiar la cola local: ${e.message}")
         }
     }
 
@@ -344,6 +361,11 @@ class MainActivity : AppCompatActivity() {
                 if (token.isEmpty()) return Result.failure(IOException("El servidor no devolvió un token."))
                 var wsUrl = json.optString("ws_url")
                 if (wsUrl.isEmpty()) wsUrl = UrlTools.wsUrlFromBase(base)
+                if (!UrlTools.isValidPairingWsUrl(base, wsUrl)) {
+                    return Result.failure(
+                        IOException("El servidor devolvió una URL de WebSocket no válida para este servidor.")
+                    )
+                }
                 val name = json.optString("device_name").ifEmpty { "Teléfono" }
                 val seconds = json.optInt("heartbeat_interval_seconds", 15).coerceIn(5, 120)
                 Result.success(
@@ -368,8 +390,20 @@ class MainActivity : AppCompatActivity() {
             showMessage("URL inválida.", true)
             return
         }
+        if (!UrlTools.isValidBaseUrl(base)) {
+            showMessage("URL inválida. Usa solo el origen, sin ruta ni parámetros.", true)
+            return
+        }
         if (!isDebuggable() && base.startsWith("http://")) {
             showMessage("El APK de producción exige https:// (o wss://).", true)
+            return
+        }
+        val storedServer = prefs.serverUrl
+        val storedWs = prefs.wsUrl
+        val sameServerOrigin = storedServer.isEmpty() || UrlTools.sameOrigin(base, storedServer)
+        val sameWsOrigin = storedWs.isEmpty() || UrlTools.sameOrigin(base, storedWs)
+        if (!sameServerOrigin || !sameWsOrigin) {
+            showMessage("Cambiar de servidor requiere desvincular y emparejar de nuevo.", true)
             return
         }
         prefs.serverUrl = base
@@ -387,10 +421,11 @@ class MainActivity : AppCompatActivity() {
     private fun confirmUnpair() {
         AlertDialog.Builder(this)
             .setTitle("¿Desvincular este teléfono?")
-            .setMessage("Se borrará el token local y se detendrá el servicio. El teléfono seguirá apareciendo en el panel; revócalo allí si ya no lo usarás.")
+            .setMessage("Se borrará el token local, la cola de trabajos y se detendrá el servicio. El teléfono seguirá apareciendo en el panel; revócalo allí si ya no lo usarás.")
             .setPositiveButton("Desvincular") { _, _ ->
                 stopService(Intent(this, WorkerService::class.java))
                 prefs.clearPairing()
+                clearLocalJobs()
                 WorkerLog.add("Teléfono desvinculado")
                 WorkerLog.updateStatus("Sin configurar")
                 etCode.setText("")
@@ -581,11 +616,6 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             "1.0.0"
         }
-    }
-
-    private fun formatPairingCode(raw: String): String {
-        val clean = raw.uppercase().filter { it.isLetterOrDigit() }
-        return if (clean.length > 4) clean.substring(0, 4) + "-" + clean.substring(4, minOf(clean.length, 8)) else clean
     }
 }
 

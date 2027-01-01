@@ -136,7 +136,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
-                android:text="El teléfono se conecta por WebSocket al panel de OpenCuOTP. Nada de puertos abiertos aquí."
+                android:text="El teléfono se conecta por WebSocket al panel de OpenCuOTP. Nada de puertos abiertos aquí. Cambiar de servidor requiere desvincular y emparejar de nuevo."
                 android:textColor="@color/muted"
                 android:textSize="12sp" />
 
