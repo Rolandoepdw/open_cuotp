@@ -53,8 +53,8 @@
     </div>
   </div>
   {{if .Logs}}
-  <div class="table-wrap">
-    <table class="table">
+  <div class="table-wrap table-cards">
+    <table class="table table-responsive">
       <thead>
         <tr>
           <th>Fecha</th>
@@ -69,11 +69,11 @@
       <tbody>
         {{range .Logs}}
         <tr>
-          <td><a class="row-link" href="/logs/{{.RequestID}}">{{$.TF.DT .CreatedAt}}</a></td>
-          <td><strong>{{.AppName}}</strong><div class="cell-sub">{{.Purpose}}{{if .Reference}} · {{.Reference}}{{end}}</div></td>
-          <td><span class="mono">{{$.TF.Phone .Phone}}</span></td>
-          <td><span class="chip {{statusClass .OTPStatus}}">{{statusLabel .OTPStatus}}</span></td>
-          <td>
+          <td data-label="Fecha"><a class="row-link" href="/logs/{{.RequestID}}">{{$.TF.DT .CreatedAt}}</a></td>
+          <td data-label="App / propósito"><strong>{{.AppName}}</strong><div class="cell-sub">{{.Purpose}}{{if .Reference}} · {{.Reference}}{{end}}</div></td>
+          <td data-label="Destinatario"><span class="mono">{{$.TF.Phone .Phone}}</span></td>
+          <td data-label="OTP"><span class="chip {{statusClass .OTPStatus}}">{{statusLabel .OTPStatus}}</span></td>
+          <td data-label="Envío" class="cell-wide">
             {{if eq .JobStatus "sent"}}<span class="chip ok">Enviado</span>
             {{else if eq .JobStatus "delivered"}}<span class="chip ok">Entregado</span>
             {{else if eq .JobStatus "failed"}}<span class="chip bad">Fallido</span>
@@ -81,8 +81,8 @@
             {{if .IsFallback}}<span class="chip wait">fallback</span>{{end}}
             <div class="cell-sub">{{if .DeviceName}}{{.DeviceName}}{{end}}{{if .SimPhone}} · {{$.TF.Phone .SimPhone}}{{end}}{{if .FailureCode}} · {{$.TF.StrPtr .FailureCode}}{{end}}</div>
           </td>
-          <td>{{if .CostCUP}}<span class="mono">{{$.TF.CUPPtr .CostCUP}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-          <td class="cell-arrow"><a class="btn btn-sm btn-ghost btn-icon" href="/logs/{{.RequestID}}" aria-label="Ver detalle de {{.RequestID}}">→</a></td>
+          <td data-label="Costo">{{if .CostCUP}}<span class="mono">{{$.TF.CUPPtr .CostCUP}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
+          <td class="cell-arrow" data-label=""><a class="btn btn-sm btn-ghost btn-icon" href="/logs/{{.RequestID}}" aria-label="Ver detalle de {{.RequestID}}">→</a></td>
         </tr>
         {{end}}
       </tbody>
@@ -202,6 +202,16 @@
       <div class="section-head"><div><h2>Nota</h2></div></div>
       <p class="section-sub">Un envío «Enviado» sin recibo del operador puede seguir así: no significa que el SMS se haya perdido. La verificación del código es la señal definitiva de que el usuario lo recibió.</p>
     </section>
+    {{if and (ne .OTP.Status "pending") (ne .Job.Status "queued")}}
+    <section class="panel">
+      <div class="section-head"><div><h2>Limpieza</h2></div></div>
+      <p class="section-sub">Elimina este registro terminal (solicitud, intentos y costos asociados). Útil para depurar datos de prueba; no se puede deshacer.</p>
+      <form method="post" action="/logs/{{.OTP.ID}}/delete" data-confirm-form="¿Eliminar este registro de forma permanente?">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <button class="btn btn-danger btn-sm" type="submit">{{template "icon_trash"}} Eliminar registro</button>
+      </form>
+    </section>
+    {{end}}
   </aside>
 </div>
 {{template "bottom" .}}

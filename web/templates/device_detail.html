@@ -15,48 +15,9 @@
   </div>
 
   <aside class="stack">
-    <section class="panel pairing-panel">
-      <div class="section-head">
-        <div>
-          <h2>Emparejamiento</h2>
-          <p class="section-sub">Abre OpenCuOTP Worker en el teléfono y vincula con este código.</p>
-        </div>
-      </div>
-      {{if .NewPairingCode}}
-      <div class="pairing-grid">
-        <div class="qr-box"><img src="{{.PairingQR}}" alt="Código QR para emparejar el teléfono" width="196" height="196"></div>
-        <div class="pairing-info">
-          <p class="pair-code-label">Código de un solo uso</p>
-          <div class="pair-code-row">
-            <code id="pair-code-value" class="pair-code mono">{{.NewPairingCode}}</code>
-            <button class="btn btn-sm btn-ghost" type="button" data-copy-target="#pair-code-value">{{template "icon_copy"}} Copiar</button>
-          </div>
-          <p class="hint">Vence {{.TF.DT .PairingExpiresAt}}.</p>
-        </div>
-      </div>
-      <div class="pairing-urls">
-        <div><span>Servidor</span><code class="mono">{{.PairingURL}}</code></div>
-        <div><span>WebSocket</span><code class="mono">{{.PairingWSURL}}</code></div>
-      </div>
-      <ol class="steps steps-compact">
-        <li><span class="step-mark">1</span><div>Instala el APK <strong>OpenCuOTP Worker</strong> en el Redmi.</div></li>
-        <li><span class="step-mark">2</span><div>Abre la app y pulsa <strong>Escanear QR</strong> (o escribe la URL y el código).</div></li>
-        <li><span class="step-mark">3</span><div>Concede SMS, teléfono y notificaciones; deja el servicio activo.</div></li>
-      </ol>
-      {{else if .PairingPending}}
-      <p class="section-sub">Hay un código activo que vence {{.TF.DT .Device.PairingExpiresAt}} y ya no se muestra. Si lo perdiste, genera uno nuevo.</p>
-      <form method="post" action="/devices/{{.Device.ID}}/pairing-code">
-        <input type="hidden" name="_csrf" value="{{.CSRF}}">
-        <button class="btn btn-ghost btn-block" type="submit">{{template "icon_refresh"}} Generar nuevo código</button>
-      </form>
-      {{else}}
-      <p class="section-sub">{{if .Device.HasToken}}El teléfono ya está emparejado. Genera un código solo si reinstalas la app o cambias de equipo.{{else}}Este teléfono aún no está emparejado.{{end}}</p>
-      <form method="post" action="/devices/{{.Device.ID}}/pairing-code">
-        <input type="hidden" name="_csrf" value="{{.CSRF}}">
-        <button class="btn btn-primary btn-block" type="submit">{{template "icon_refresh"}} Generar código de emparejamiento</button>
-      </form>
-      {{end}}
-    </section>
+    <div id="pairing-live" class="live-region" hx-get="/partials/devices/{{.Device.ID}}/pairing" hx-trigger="every 5s" hx-swap="innerHTML" hx-indicator="#live-dot"{{if .NewPairingCode}} data-code-lock="1" data-code-until="{{.PairingExpiresAt}}"{{end}}>
+      {{template "pairing_panel" .}}
+    </div>
 
     <section class="panel">
       <div class="section-head"><div><h2>Ajustes del teléfono</h2></div></div>
@@ -234,3 +195,50 @@
 
 {{define "sims_live_partial"}}{{template "sims_list" .}}{{if .IsPartial}}{{template "chrome_oob" .}}{{end}}{{end}}
 {{define "device_live_partial"}}{{template "device_live" .}}{{if .IsPartial}}{{template "chrome_oob" .}}{{end}}{{end}}
+
+{{define "pairing_panel"}}
+    <section class="panel pairing-panel">
+      <div class="section-head">
+        <div>
+          <h2>Emparejamiento</h2>
+          <p class="section-sub">Abre OpenCuOTP Worker en el teléfono y vincula con este código.</p>
+        </div>
+      </div>
+      {{if .NewPairingCode}}
+      <div class="pairing-grid">
+        <div class="qr-box"><img src="{{.PairingQR}}" alt="Código QR para emparejar el teléfono" width="196" height="196"></div>
+        <div class="pairing-info">
+          <p class="pair-code-label">Código de un solo uso</p>
+          <div class="pair-code-row">
+            <code id="pair-code-value" class="pair-code mono">{{.NewPairingCode}}</code>
+            <button class="btn btn-sm btn-ghost" type="button" data-copy-target="#pair-code-value">{{template "icon_copy"}} Copiar</button>
+          </div>
+          <p class="hint">Vence {{.TF.DT .PairingExpiresAt}}.</p>
+        </div>
+      </div>
+      <div class="pairing-urls">
+        <div><span>Servidor</span><code class="mono">{{.PairingURL}}</code></div>
+        <div><span>WebSocket</span><code class="mono">{{.PairingWSURL}}</code></div>
+      </div>
+      <ol class="steps steps-compact">
+        <li><span class="step-mark">1</span><div>Instala el APK <strong>OpenCuOTP Worker</strong> en el Redmi.</div></li>
+        <li><span class="step-mark">2</span><div>Abre la app y pulsa <strong>Escanear QR</strong> (o escribe la URL y el código).</div></li>
+        <li><span class="step-mark">3</span><div>Concede SMS, teléfono y notificaciones; deja el servicio activo.</div></li>
+      </ol>
+      {{else if .PairingPending}}
+      <p class="section-sub">Hay un código activo que vence {{.TF.DT .Device.PairingExpiresAt}} y ya no se muestra. Si lo perdiste, genera uno nuevo.</p>
+      <form method="post" action="/devices/{{.Device.ID}}/pairing-code">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <button class="btn btn-ghost btn-block" type="submit">{{template "icon_refresh"}} Generar nuevo código</button>
+      </form>
+      {{else}}
+      <p class="section-sub">{{if .Device.HasToken}}El teléfono ya está emparejado. Genera un código solo si reinstalas la app o cambias de equipo.{{else}}Este teléfono aún no está emparejado.{{end}}</p>
+      <form method="post" action="/devices/{{.Device.ID}}/pairing-code">
+        <input type="hidden" name="_csrf" value="{{.CSRF}}">
+        <button class="btn btn-primary btn-block" type="submit">{{template "icon_refresh"}} Generar código de emparejamiento</button>
+      </form>
+      {{end}}
+    </section>
+{{end}}
+
+{{define "pairing_live_partial"}}{{template "pairing_panel" .}}{{if .IsPartial}}{{template "chrome_oob" .}}{{end}}{{end}}

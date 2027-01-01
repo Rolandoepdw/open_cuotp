@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -160,6 +161,9 @@ func TestAuditPRGOneTimeSecrets(t *testing.T) {
 		t.Fatalf("create device PRG final status=%d", devCode)
 	}
 	pairCode := mustMatch(t, `id="pair-code-value"[^>]*>([A-Z0-9]{4}-[A-Z0-9]{4})<`, devBody)
+	if !strings.Contains(devBody, `id="pairing-live"`) || !strings.Contains(devBody, `data-code-lock="1"`) {
+		t.Fatal("device page with fresh pairing code must lock/refresh-wrap the pairing panel")
+	}
 	devices, _ := env.st.ListDevices(ctx)
 	if len(devices) != 1 {
 		t.Fatalf("devices=%d want 1", len(devices))
@@ -291,7 +295,12 @@ func TestAuditDevicePartialsAndChrome(t *testing.T) {
 	}
 	// Device live + sims partials return chrome OOB and render SIM cards.
 	client := env.client
-	for _, path := range []string{fmt.Sprintf("/partials/devices/%d", dev.ID), fmt.Sprintf("/partials/devices/%d/sims", dev.ID), "/partials/devices"} {
+	for _, path := range []string{
+		fmt.Sprintf("/partials/devices/%d", dev.ID),
+		fmt.Sprintf("/partials/devices/%d/sims", dev.ID),
+		fmt.Sprintf("/partials/devices/%d/pairing", dev.ID),
+		"/partials/devices",
+	} {
 		req, _ := http.NewRequest(http.MethodGet, env.ts.URL+path, nil)
 		req.Header.Set("HX-Request", "true")
 		resp, err := client.Do(req)
@@ -309,6 +318,9 @@ func TestAuditDevicePartialsAndChrome(t *testing.T) {
 	_, detail := env.get(fmt.Sprintf("/devices/%d", dev.ID))
 	if !strings.Contains(detail, `id="sims-live"`) || !strings.Contains(detail, `hx-get="/partials/devices/`+fmt.Sprint(dev.ID)+`/sims"`) || !strings.Contains(detail, `hx-trigger="every 5s"`) {
 		t.Fatal("device detail did not wire the guarded SIMs partial")
+	}
+	if !strings.Contains(detail, `id="pairing-live"`) || !strings.Contains(detail, `hx-get="/partials/devices/`+fmt.Sprint(dev.ID)+`/pairing"`) {
+		t.Fatal("device detail did not wire the live pairing partial")
 	}
 	// The dead #live-dot indicator now exists in the layout.
 	if !strings.Contains(detail, `id="live-dot"`) {
@@ -403,6 +415,56 @@ func TestAuditOverviewReadySimsExcludesPausedDevice(t *testing.T) {
 	_, page := env.get("/")
 	if !strings.Contains(page, "0 SIM listas") {
 		t.Fatalf("paused/absent SIMs must not count as ready: %s", snippet(page))
+	}
+}
+
+func TestAuditDeleteLogRecordTerminalOnly(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, _, _ := env.st.CreateApp(ctx, "Delete UI")
+
+	// Pending request: detail hides the cleanup action and POST is rejected.
+	pendingOTP, _ := auditInsertRequest(t, env.st, app.ID, "+5355550031", "del-pending")
+	code, detail := env.get("/logs/" + pendingOTP)
+	if code != 200 || strings.Contains(detail, "/delete") {
+		t.Fatalf("pending detail must not offer delete: status=%d", code)
+	}
+	code, body, finalURL := env.postForm("/logs/"+pendingOTP+"/delete", url.Values{}, true)
+	if code != 200 || !strings.Contains(finalURL, "err=") || !strings.Contains(body, "No se puede eliminar") {
+		t.Fatalf("pending delete should redirect with error: status=%d url=%s body=%s", code, finalURL, snippet(body))
+	}
+	if _, err := env.st.GetOTPRequest(ctx, pendingOTP); err != nil {
+		t.Fatalf("pending request must survive: %v", err)
+	}
+
+	// Terminal request: delete form rendered, CSRF enforced, POST removes it.
+	terminalOTP, terminalJob := auditInsertRequest(t, env.st, app.ID, "+5355550032", "del-terminal")
+	if _, err := env.st.MarkJobFailedDispatch(ctx, terminalJob, "no_device", time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	code, detail = env.get("/logs/" + terminalOTP)
+	if code != 200 || !strings.Contains(detail, "/logs/"+terminalOTP+"/delete") || !strings.Contains(detail, "Eliminar registro") {
+		t.Fatalf("terminal detail missing delete form: status=%d", code)
+	}
+	if code, _, _ = env.postForm("/logs/"+terminalOTP+"/delete", url.Values{}, false); code != http.StatusForbidden {
+		t.Fatalf("delete without CSRF status=%d, want 403", code)
+	}
+	code, body, finalURL = env.postForm("/logs/"+terminalOTP+"/delete", url.Values{}, true)
+	if code != 200 || !strings.Contains(finalURL, "ok=") || !strings.Contains(body, "Registro eliminado") {
+		t.Fatalf("terminal delete failed: status=%d url=%s body=%s", code, finalURL, snippet(body))
+	}
+	if _, err := env.st.GetOTPRequest(ctx, terminalOTP); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("deleted request still present: err=%v", err)
+	}
+	if _, err := env.st.GetJob(ctx, terminalJob); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("deleted job still present: err=%v", err)
+	}
+	if code, _ = env.get("/logs/" + terminalOTP); code != http.StatusNotFound {
+		t.Fatalf("deleted log detail status=%d, want 404", code)
+	}
+	// Unknown id POST is a styled 404.
+	if code, _, _ = env.postForm("/logs/missing/delete", url.Values{}, true); code != http.StatusNotFound {
+		t.Fatalf("missing delete status=%d, want 404", code)
 	}
 }
 

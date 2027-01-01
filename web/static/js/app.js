@@ -190,6 +190,18 @@
     return true;
   };
 
+  // Pairing panel: while a one-time code/QR is displayed keep it on screen
+  // until its expiry; otherwise refresh live so pairing/token status is current.
+  window.canRefreshPairing = function () {
+    var region = document.getElementById("pairing-live");
+    if (!region) return false;
+    if (region.getAttribute("data-code-lock") !== "1") return true;
+    var until = parseInt(region.getAttribute("data-code-until") || "0", 10);
+    if (Date.now() < until) return false;
+    region.removeAttribute("data-code-lock");
+    return true;
+  };
+
   function initSimsLiveGuard() {
     function markDirty(ev) {
       var region = document.getElementById("sims-live");
@@ -210,6 +222,9 @@
     document.addEventListener("htmx:beforeRequest", function (ev) {
       var elt = ev.detail && ev.detail.elt;
       if (elt && elt.id === "sims-live" && !window.canRefreshSims()) {
+        ev.preventDefault();
+      }
+      if (elt && elt.id === "pairing-live" && !window.canRefreshPairing()) {
         ev.preventDefault();
       }
     });

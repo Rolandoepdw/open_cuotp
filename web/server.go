@@ -170,6 +170,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /devices/{id}", s.requireAdmin(s.handleDeviceDetail))
 	mux.HandleFunc("GET /partials/devices/{id}", s.requireAdmin(s.handleDeviceLivePartial))
 	mux.HandleFunc("GET /partials/devices/{id}/sims", s.requireAdmin(s.handleDeviceSimsPartial))
+	mux.HandleFunc("GET /partials/devices/{id}/pairing", s.requireAdmin(s.handleDevicePairingPartial))
 	mux.HandleFunc("POST /devices/{id}", s.requireAdmin(s.requireCSRF(s.handleDeviceUpdate)))
 	mux.HandleFunc("POST /devices/{id}/pairing-code", s.requireAdmin(s.requireCSRF(s.handleDevicePairingCode)))
 	mux.HandleFunc("POST /devices/{id}/pause", s.requireAdmin(s.requireCSRF(s.handleDevicePause)))
@@ -180,6 +181,7 @@ func (s *Server) routes() {
 	// Logs, metrics, settings.
 	mux.HandleFunc("GET /logs", s.requireAdmin(s.handleLogs))
 	mux.HandleFunc("GET /logs/{id}", s.requireAdmin(s.handleLogDetail))
+	mux.HandleFunc("POST /logs/{id}/delete", s.requireAdmin(s.requireCSRF(s.handleLogDelete)))
 	mux.HandleFunc("GET /metrics", s.requireAdmin(s.handleMetrics))
 	mux.HandleFunc("GET /metrics/export.csv", s.requireAdmin(s.handleMetricsCSV))
 	mux.HandleFunc("GET /settings", s.requireAdmin(s.handleSettings))
