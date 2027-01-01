@@ -23,10 +23,16 @@ android/keystore/
 android/keystore.properties
 *.jks
 *.keystore
+*.p12
+*.pem
+*.key
+*.apk
+*.aab
 *.iml
 
 #tooling
 /node_modules/
+/.vscode/
 .DS_Store
 Thumbs.db
 *.log

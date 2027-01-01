@@ -1,4 +1,6 @@
-{
+﻿{
+  "private": true,
+  "license": "MIT",
   "dependencies": {
     "railway": "^3.26.0"
   }

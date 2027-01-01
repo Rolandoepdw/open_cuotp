@@ -10,12 +10,13 @@ import sys
 
 FORBIDDEN_PATH_PATTERNS = [
     re.compile(r"^\.env$"),
+    re.compile(r"^\.env\.(?!example$)"),
     re.compile(r"(^|/)\.tmp/"),
     re.compile(r"(^|/)android/keystore(/|$)"),
     re.compile(r"(^|/)android/keystore\.properties$"),
     re.compile(r"(^|/)node_modules/"),
     re.compile(r"(^|/)android/[^/]+/build/"),
-    re.compile(r"\.(db|db-shm|db-wal|sqlite|jks|keystore|log|exe|dll|so)$", re.I),
+    re.compile(r"\.(db|db-shm|db-wal|sqlite|jks|keystore|log|exe|dll|so|apk|aab|p12|pem|key)$", re.I),
 ]
 MAX_TRACKED_BYTES = 5 * 1024 * 1024  # 5 MiB (evidence PNGs are smaller)
 

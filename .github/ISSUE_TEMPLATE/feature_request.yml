@@ -1,0 +1,40 @@
+name: Feature request
+description: Propón una mejora para OpenCuOTP.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o necesidad
+      description: ¿Qué caso de uso o limitación quieres resolver?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Propuesta
+      description: Describe la solución o comportamiento esperado.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas
+  - type: dropdown
+    id: component
+    attributes:
+      label: Componente
+      options:
+        - Backend Go / API
+        - Dashboard web
+        - Worker Android
+        - Docker / despliegue
+        - CI / documentación
+  - type: checkboxes
+    id: security
+    attributes:
+      label: Seguridad y privacidad
+      options:
+        - label: Revisé SECURITY.md y esta propuesta no incluye secretos ni datos personales reales.
+          required: true

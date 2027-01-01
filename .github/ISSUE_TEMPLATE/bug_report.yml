@@ -1,0 +1,66 @@
+name: Bug report
+description: Reporta un fallo reproducible (no vulnerabilidades de seguridad).
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por reportar. Si es una vulnerabilidad, usa el reporte privado
+        descrito en SECURITY.md y no publique detalles sensibles.
+        No pegues tokens, contraseñas, números de teléfono reales ni capturas con ellos.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Componente
+      options:
+        - Backend Go / API
+        - Dashboard web
+        - Worker Android
+        - Docker / despliegue
+        - CI / documentación
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Resultado esperado
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Resultado actual / logs
+      description: Redacta secretos, tokens y datos personales antes de pegar.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión o commit
+      placeholder: "v1.0.5 / commit..."
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Entorno
+      options:
+        - Linux
+        - Windows
+        - macOS
+        - Android
+        - Docker / Railway
+        - Otro
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Higiene
+      options:
+        - label: Confirmo que no incluí secretos, tokens ni teléfonos reales.
+          required: true
