@@ -52,26 +52,28 @@ func TestAuditDayBoundsAndCalendarDays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 2026-03-08 starts at 01:00 local because 00:00 does not exist.
-	mar7Start, mar7End := DayBoundsForDate(2026, 3, 7, loc)
-	mar8Start, mar8End := DayBoundsForDate(2026, 3, 8, loc)
-	if mar7End != mar8Start {
-		t.Fatalf("DST spring gap: day 7 end=%d != day 8 start=%d", mar7End, mar8Start)
+	// Use historical dates with stable rules: future Cuba DST policy changed
+	// (permanent summer time), so fixed future dates are tzdata-dependent.
+	// 2024-03-10 starts at 01:00 local because 00:00 does not exist.
+	mar9Start, mar9End := DayBoundsForDate(2024, 3, 9, loc)
+	mar10Start, mar10End := DayBoundsForDate(2024, 3, 10, loc)
+	if mar9End != mar10Start {
+		t.Fatalf("DST spring gap: day 9 end=%d != day 10 start=%d", mar9End, mar10Start)
 	}
-	if hours := time.Duration(mar7End-mar7Start) * time.Millisecond; hours != 24*time.Hour {
-		t.Fatalf("Mar 7 should be 24h, got %v", hours)
+	if hours := time.Duration(mar9End-mar9Start) * time.Millisecond; hours != 24*time.Hour {
+		t.Fatalf("Mar 9 should be 24h, got %v", hours)
 	}
-	if hours := time.Duration(mar8End-mar8Start) * time.Millisecond; hours != 23*time.Hour {
-		t.Fatalf("Mar 8 should be 23h, got %v", hours)
+	if hours := time.Duration(mar10End-mar10Start) * time.Millisecond; hours != 23*time.Hour {
+		t.Fatalf("Mar 10 should be 23h, got %v", hours)
 	}
-	startLocal := time.UnixMilli(mar8Start).In(loc)
-	if startLocal.Day() != 8 || startLocal.Hour() != 1 {
-		t.Fatalf("Mar 8 first instant = %v, want 01:00 local", startLocal)
+	startLocal := time.UnixMilli(mar10Start).In(loc)
+	if startLocal.Day() != 10 || startLocal.Hour() != 1 {
+		t.Fatalf("Mar 10 first instant = %v, want 01:00 local", startLocal)
 	}
-	// Fall back 2026-11-01 is 25h.
-	nov1Start, nov1End := DayBoundsForDate(2026, 11, 1, loc)
-	if hours := time.Duration(nov1End-nov1Start) * time.Millisecond; hours != 25*time.Hour {
-		t.Fatalf("Nov 1 should be 25h, got %v", hours)
+	// Fall back 2024-11-03 is 25h.
+	nov3Start, nov3End := DayBoundsForDate(2024, 11, 3, loc)
+	if hours := time.Duration(nov3End-nov3Start) * time.Millisecond; hours != 25*time.Hour {
+		t.Fatalf("Nov 3 should be 25h, got %v", hours)
 	}
 	if got := CalendarDaysInclusive(time.Date(2026, 3, 1, 0, 0, 0, 0, loc), time.Date(2026, 6, 1, 0, 0, 0, 0, loc)); got != 93 {
 		t.Fatalf("calendar days Mar1..Jun1 = %d, want 93", got)
