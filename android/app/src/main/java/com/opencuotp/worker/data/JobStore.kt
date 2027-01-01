@@ -5,6 +5,12 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.io.File
+
+private const val DATABASE_NAME = "worker_jobs.db"
+private const val ACCEPTED_RETENTION_MS = 3_600_000L
+private const val AMBIGUOUS_RETENTION_MS = 24L * 60 * 60 * 1000
+private const val TERMINAL_RETENTION_MS = 48L * 60 * 60 * 1000
 
 /** A job as persisted on the phone so results survive socket drops and restarts. */
 data class LocalJob(
@@ -31,13 +37,37 @@ data class LocalJob(
 class JobStore(context: Context) :
     SQLiteOpenHelper(
         context.applicationContext.createDeviceProtectedStorageContext(),
-        "worker_jobs.db",
+        DATABASE_NAME,
         null,
-        1
+        2
     ) {
 
     init {
         setWriteAheadLoggingEnabled(true)
+        deleteLegacyCredentialDatabase(context)
+    }
+
+    /** Removes the abandoned credential-protected DB from versions <= 1.0.0. */
+    private fun deleteLegacyCredentialDatabase(context: Context) {
+        try {
+            val legacy = context.applicationContext
+            if (legacy.isDeviceProtectedStorage) return
+            val dbFile = legacy.getDatabasePath(DATABASE_NAME)
+            val dir = dbFile.parentFile ?: return
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+                val file = File(dir, DATABASE_NAME + suffix)
+                if (file.exists()) file.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        try {
+            db.rawQuery("PRAGMA secure_delete = ON", null).use { it.moveToFirst() }
+        } catch (_: Exception) {
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -64,7 +94,10 @@ class JobStore(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1: no migrations yet.
+        if (oldVersion < 2) {
+            // v2: terminal rows no longer retain phone/body payloads.
+            db.execSQL("UPDATE jobs SET phone = '', body = '' WHERE state IN ('sent','delivered','failed')")
+        }
     }
 
     private val columns =
@@ -143,6 +176,8 @@ class JobStore(context: Context) :
         val sql = """
             UPDATE jobs SET
                 state = CASE WHEN state IN ('committed','sending') THEN 'sent' ELSE state END,
+                phone = '',
+                body = '',
                 sent_code = ?,
                 updated_at = ?
             WHERE attempt_id = ? AND (
@@ -175,6 +210,8 @@ class JobStore(context: Context) :
             UPDATE jobs SET
                 state = CASE WHEN state IN ('accepted','committed','sending') THEN 'failed' ELSE state END,
                 error = CASE WHEN state IN ('accepted','committed','sending') THEN ? ELSE error END,
+                phone = '',
+                body = '',
                 sent_code = ?,
                 updated_at = ?
             WHERE attempt_id = ? AND (
@@ -200,6 +237,8 @@ class JobStore(context: Context) :
         val values = ContentValues().apply {
             put("state", "failed")
             put("error", error)
+            put("phone", "")
+            put("body", "")
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update(
@@ -212,6 +251,8 @@ class JobStore(context: Context) :
         val values = ContentValues().apply {
             put("state", "delivered")
             put("delivery_code", deliveryCode)
+            put("phone", "")
+            put("body", "")
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update(
@@ -226,6 +267,8 @@ class JobStore(context: Context) :
             put("state", "failed")
             put("delivery_code", deliveryCode)
             put("error", "delivery_failed_$deliveryCode")
+            put("phone", "")
+            put("body", "")
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update(
@@ -281,15 +324,32 @@ class JobStore(context: Context) :
         return out
     }
 
+    /** Deletes every local job row (used on unpair and before saving a new pairing). */
+    @Synchronized
+    fun clearAll() {
+        writableDatabase.delete("jobs", null, null)
+        try {
+            writableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        } catch (_: Exception) {
+        }
+    }
+
     @Synchronized
     fun prune(now: Long = System.currentTimeMillis()) {
         // Accepted jobs never committed are useless after an hour.
-        writableDatabase.delete("jobs", "state = 'accepted' AND updated_at < ?", arrayOf((now - 3_600_000L).toString()))
-        // Terminal rows are replayed on reconnects for 24h; keep a week locally.
+        writableDatabase.delete("jobs", "state = 'accepted' AND updated_at < ?", arrayOf((now - ACCEPTED_RETENTION_MS).toString()))
+        // Ambiguous in-flight rows are bounded by creation time, so touchSending()
+        // refreshing updated_at cannot keep them forever.
+        writableDatabase.delete(
+            "jobs",
+            "state IN ('committed','sending') AND created_at < ?",
+            arrayOf((now - AMBIGUOUS_RETENTION_MS).toString())
+        )
+        // Terminal rows are replayed for 24h; keep a 48h local buffer.
         writableDatabase.delete(
             "jobs",
             "state IN ('sent','delivered','failed') AND updated_at < ?",
-            arrayOf((now - 7L * 24 * 3_600_000L).toString())
+            arrayOf((now - TERMINAL_RETENTION_MS).toString())
         )
     }
 }
