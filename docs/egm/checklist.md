@@ -292,3 +292,33 @@
 | QA móvil producción | 390×844: login, Resumen, Métricas, Registros, Apps, Teléfonos, Ajustes, app, teléfono y log sin desbordes ni expansión de viewport |
 | Producción post-auditoría | Assets `?v=20261231e`; `/healthz` `{"online_devices":2,"status":"ok"}`; `/partials/devices/1/pairing` 200 con panel; detalle de log con «Limpieza»/`/delete` |
 | CI | `.github/workflows/ci.yml` en `main`; run `53068820654` verde en GitHub Actions (Go y Android: tests, lint y build) |
+| Auditoría de seguridad 2027-01-01 | `docs/audits/2027-01-01/JUDGE-RESOLUTION.md`: 23/23 hallazgos admitidos y resueltos (1 P1, 9 P2, 13 P3) |
+| Correcciones de seguridad | `8bd25ca` backend/web/cripto/rate limits; `f723917` Android v1.0.5; `d9606ce` CI/Docker/cadena de suministro; `ff2ea11` evidencia/contratos |
+| Historia Git sin PII | Reescrita con `git filter-repo` (sin `.tmp/pool.test.exe`, teléfonos reales → `+5355550000`); escaneo de todos los blobs: 0 teléfonos no ficticios; force-push con lease; `476c5df` → `19fa278` |
+| CI seguridad | Run `53174797789` verde: higiene, gofmt, vet, tests, `govulncheck` (0 vulns), build, `npm audit`, `docker build`, 24 tests Android, lint bloqueante, release y firma no-debug |
+| Producción seguridad | Imagen no-root + `OTP_SECRET`, `TRUSTED_PROXY_HOPS=1`, `COOKIE_SECURE=true`, `RETENTION_DAYS=90`; HSTS, cookie `HttpOnly; Secure; SameSite=Lax`, `/static/` 404, flash spoofing ignorado; `/healthz` con `online_devices: 2` |
+| Android v1.0.5 | Build/lint OK; APK firmado con el mismo certificado; pendiente de instalar en dispositivos (sin ADB en la sesión); BootReceiver no exportado y `dataExtractionRules` verificados en manifiesto fusionado |
+| Pendiente README raíz | No se tocó por instrucción del dueño; debe actualizar `OTP_SECRET`, contraseña ≥12, `TRUSTED_PROXY_HOPS`, HSTS/backups, versión 1.0.5 y firma release sin keystore (drift en `JUDGE-RESOLUTION.md`) |
+
+## Auditoría de seguridad 2027-01-01
+
+- `[x]` **23/23 hallazgos admitidos y resueltos** en `docs/audits/2027-01-01/JUDGE-RESOLUTION.md`:
+  SEC-01 (Go 1.26.12 + imágenes por digest + govulncheck), SEC-02 (`OTP_SECRET` externo,
+  borrado de secreto legado y hashes terminales), SEC-03 (historia Git reescrita sin PII
+  ni binario), SEC-04 (política de contraseña ≥12 / ≤72 bytes y sin placeholders),
+  SEC-05/06/07 (IP real tras proxy confiable, límites de cuerpo/rate limits de pairing,
+  API y WS, pre-chequeo de pairing), SEC-08 (contenedor no-root/su-exec), SEC-09/10 y
+  SEC-17..21 (Android v1.0.5: origen de token, QR con confirmación, retención/aclarado de
+  payloads, D2D excluido, BootReceiver no exportado, release sin fallback debug, lint
+  bloqueante), SEC-11/12/14/15/16/22 (HMAC de pairing, `secure_delete` + checkpoint,
+  permisos 0700/0600, sin listado estático, flash server-side, throttle de cambio de
+  contraseña, reveal en cookie HttpOnly) y SEC-13/23 (cookie fail-closed, HSTS,
+  Actions por SHA, checksum Gradle, bases por digest, Dependabot, higiene en CI).
+- `[~]` **Riesgos aceptados/documentados:** token Android en SharedPreferences de
+  dispositivo por requisito de direct boot (SEC-17); contraseña actual de producción no
+  se fuerza a rotar (SEC-04, recomendación al dueño); sin `verification-metadata.xml` de
+  Gradle/SCA Android dedicado (SEC-23, cubierto por Dependabot); README raíz pendiente de
+  otro agente (drift listado en `JUDGE-RESOLUTION.md`).
+- `[x]` **Producción:** desplegada imagen no-root con `OTP_SECRET` y proxy confiable;
+  `/healthz` `online_devices: 2`; HSTS y cookie Secure verificados; workers
+  reconectaron solos conservando el emparejamiento.
