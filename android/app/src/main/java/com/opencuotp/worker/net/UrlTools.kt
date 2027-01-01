@@ -9,10 +9,13 @@ object UrlTools {
         var value = raw.trim()
         if (value.isEmpty()) return ""
         // Lowercase the scheme explicitly: URI preserves case and "HTTPS://host"
-        // would otherwise fail the scheme check below.
+        // would otherwise fail the scheme check below. Reject unknown schemes
+        // instead of silently prepending https:// to them.
         val sep = value.indexOf("://")
         if (sep > 0) {
-            value = value.substring(0, sep).lowercase() + value.substring(sep)
+            val scheme = value.substring(0, sep).lowercase()
+            if (scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss") return ""
+            value = scheme + value.substring(sep)
         }
         value = when {
             value.startsWith("wss://") -> "https://" + value.substring(6)

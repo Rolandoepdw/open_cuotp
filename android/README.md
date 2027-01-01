@@ -2,7 +2,7 @@
 
 Worker nativo Kotlin (`com.opencuotp.worker`), `minSdk 26`, `targetSdk 36`, sin Google
 Play Services. APK debug permiten `ws://`; release exige `wss://`. Versión actual
-`1.0.3` (`versionCode 4`).
+`1.0.4` (`versionCode 5`).
 
 ## Interface
 
