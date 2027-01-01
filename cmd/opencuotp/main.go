@@ -14,6 +14,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/Rolandoepdw/open_cuotp/internal/config"
+	"github.com/Rolandoepdw/open_cuotp/internal/otp"
 	"github.com/Rolandoepdw/open_cuotp/internal/pool"
 	"github.com/Rolandoepdw/open_cuotp/internal/service"
 	"github.com/Rolandoepdw/open_cuotp/internal/store"
@@ -38,6 +39,30 @@ func main() {
 	}
 }
 
+// resolveOTPSecret prefers the external OTP_SECRET environment variable so a
+// copy of the SQLite database alone cannot decrypt OTPs or forge hashes (SEC-02).
+// When OTP_SECRET is provided, any legacy database-stored secret is removed.
+// Plain-http local development without OTP_SECRET falls back to the legacy DB
+// secret with a warning; HTTPS deployments fail closed.
+func resolveOTPSecret(ctx context.Context, st *store.Store, cfg config.Config) ([]byte, error) {
+	if cfg.OTPSecret != "" {
+		secret, err := otp.DecodeMasterSecret(cfg.OTPSecret)
+		if err != nil {
+			return nil, err
+		}
+		if err := st.DeleteSecret(ctx, "otp_secret"); err != nil {
+			return nil, err
+		}
+		st.CheckpointTruncate(ctx)
+		return secret, nil
+	}
+	if strings.HasPrefix(strings.ToLower(cfg.PublicURL), "https://") {
+		return nil, errors.New("OTP_SECRET es obligatorio en despliegues HTTPS (genera 32 bytes en base64 y configúralo como variable de entorno)")
+	}
+	slog.Warn("OTP_SECRET not set; using legacy database-stored secret (local development only)")
+	return st.Secret(ctx, "otp_secret")
+}
+
 func run() error {
 	cfg := config.Load()
 	ctx := context.Background()
@@ -59,7 +84,7 @@ func run() error {
 		slog.Info("bootstrap admin created", "username", strings.ToLower(strings.TrimSpace(cfg.AdminUsername)))
 	}
 
-	secret, err := st.Secret(ctx, "otp_secret")
+	secret, err := resolveOTPSecret(ctx, st, cfg)
 	if err != nil {
 		return err
 	}

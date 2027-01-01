@@ -222,37 +222,39 @@ func TestDevicePairingTelemetryAndSims(t *testing.T) {
 	if err != nil || dev.Status != "pending" || dev.HasToken {
 		t.Fatalf("create device: %+v err=%v", dev, err)
 	}
-	formatted, _, codeHash := otp.GeneratePairingCode()
+	secret := []byte("01234567890123456789012345678901")
+	formatted, _ := otp.GeneratePairingCode()
+	codeHash := otp.HashPairingCodeWithSecret(secret, formatted)
 	if err := s.SetPairingCode(ctx, dev.ID, codeHash, now.Add(15*time.Minute).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	found, err := s.FindDeviceByPairingCode(ctx, " "+formatted+" ")
+	found, err := s.FindDeviceByPairingCodeHash(ctx, otp.HashPairingCodeWithSecret(secret, " "+formatted+" "))
 	if err != nil || found.ID != dev.ID {
 		t.Fatalf("find by pairing code: %+v err=%v", found, err)
 	}
-	if _, err := s.FindDeviceByPairingCode(ctx, "AAAA-AAAA"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.FindDeviceByPairingCodeHash(ctx, otp.HashPairingCodeWithSecret(secret, "AAAA-AAAA")); !errors.Is(err, ErrNotFound) {
 		t.Fatal("unknown pairing code should not resolve")
 	}
 	*now = now.Add(16 * time.Minute)
-	if _, err := s.FindDeviceByPairingCode(ctx, formatted); !errors.Is(err, ErrNotFound) {
+	if _, err := s.FindDeviceByPairingCodeHash(ctx, otp.HashPairingCodeWithSecret(secret, formatted)); !errors.Is(err, ErrNotFound) {
 		t.Fatal("expired pairing code should not resolve")
 	}
 	*now = now.Add(-16 * time.Minute)
 	token, tokenHash := otp.GenerateDeviceToken()
-	paired, err := s.CompletePairing(ctx, formatted, tokenHash, "Redmi 15", "15", "1.0.0")
+	paired, err := s.CompletePairing(ctx, codeHash, tokenHash, "Redmi 15", "15", "1.0.0")
 	if err != nil || paired.Status != "active" || !paired.HasToken || paired.PairingExpiresAt != nil || paired.ID != dev.ID {
 		t.Fatalf("complete pairing: %+v err=%v", paired, err)
 	}
 	// The pairing code is single-use even under a replay with a fresh token.
 	_, tokenHash2 := otp.GenerateDeviceToken()
-	if _, err := s.CompletePairing(ctx, formatted, tokenHash2, "Redmi 15", "15", "1.0.0"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.CompletePairing(ctx, codeHash, tokenHash2, "Redmi 15", "15", "1.0.0"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reused pairing code err=%v, want ErrNotFound", err)
 	}
 	byToken, err := s.DeviceByTokenHash(ctx, otp.HashToken(token))
 	if err != nil || byToken.ID != dev.ID {
 		t.Fatalf("device by token: %+v err=%v", byToken, err)
 	}
-	if _, err := s.FindDeviceByPairingCode(ctx, formatted); !errors.Is(err, ErrNotFound) {
+	if _, err := s.FindDeviceByPairingCodeHash(ctx, codeHash); !errors.Is(err, ErrNotFound) {
 		t.Fatal("pairing code must be single-use")
 	}
 

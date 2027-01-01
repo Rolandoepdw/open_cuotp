@@ -87,11 +87,12 @@ func (s *Server) handleAppCreate(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	app, key, err := s.st.CreateApp(r.Context(), name)
 	if err != nil {
-		redirectErr(w, r, "/apps", err.Error())
+		s.redirectErr(w, r, "/apps", err.Error())
 		return
 	}
-	token := s.reveals.put(sess.AdminID, "api_key", app.ID, key, time.Now().Add(15*time.Minute))
-	redirect(w, r, fmt.Sprintf("/apps/%d?reveal=%s", app.ID, token))
+	exp := time.Now().Add(15 * time.Minute)
+	token := s.reveals.put(sess.AdminID, "api_key", app.ID, key, exp)
+	s.redirectWithReveal(w, r, fmt.Sprintf("/apps/%d", app.ID), token, exp)
 }
 
 func (s *Server) handleAppDetail(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +113,7 @@ func (s *Server) handleAppDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	newKey := ""
 	if sess := sessionFrom(r); sess != nil {
-		newKey, _ = s.reveals.take(r.URL.Query().Get("reveal"), sess.AdminID, "api_key", app.ID)
+		newKey = s.takeReveal(w, r, sess, "api_key", app.ID)
 	}
 	s.renderAppDetail(w, r, app, newKey, "", http.StatusOK)
 }
@@ -137,22 +138,22 @@ func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	ttl, err := parseOptionalInt(r.PostFormValue("otp_ttl_seconds"))
 	if err != nil {
-		redirectErr(w, r, back, "El TTL debe ser un número entero de segundos (o vacío para heredar).")
+		s.redirectErr(w, r, back, "El TTL debe ser un número entero de segundos (o vacío para heredar).")
 		return
 	}
 	attempts, err := parseOptionalInt(r.PostFormValue("otp_max_attempts"))
 	if err != nil {
-		redirectErr(w, r, back, "Los intentos máximos deben ser un número entero (o vacío para heredar).")
+		s.redirectErr(w, r, back, "Los intentos máximos deben ser un número entero (o vacío para heredar).")
 		return
 	}
 	limit, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("daily_sms_limit")))
 	if err != nil || limit < 0 {
-		redirectErr(w, r, back, "La cuota diaria de SMS debe ser un número entero mayor o igual a 0.")
+		s.redirectErr(w, r, back, "La cuota diaria de SMS debe ser un número entero mayor o igual a 0.")
 		return
 	}
 	budget, err := parseDecimal(r.PostFormValue("daily_budget_cup"))
 	if err != nil || budget < 0 {
-		redirectErr(w, r, back, "El presupuesto diario debe ser un número mayor o igual a 0.")
+		s.redirectErr(w, r, back, "El presupuesto diario debe ser un número mayor o igual a 0.")
 		return
 	}
 	app.Name = name
@@ -162,10 +163,10 @@ func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 	app.DailySMSLimit = limit
 	app.DailyBudgetCUP = budget
 	if _, err := s.st.UpdateApp(ctx, app); err != nil {
-		redirectErr(w, r, back, err.Error())
+		s.redirectErr(w, r, back, err.Error())
 		return
 	}
-	redirectOK(w, r, back, "Cambios de la app guardados.")
+	s.redirectOK(w, r, back, "Cambios de la app guardados.")
 }
 
 func (s *Server) handleAppRotateKey(w http.ResponseWriter, r *http.Request) {
@@ -181,11 +182,12 @@ func (s *Server) handleAppRotateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		redirectErr(w, r, "/apps/"+strconv.FormatInt(id, 10), "No se pudo rotar la API key.")
+		s.redirectErr(w, r, "/apps/"+strconv.FormatInt(id, 10), "No se pudo rotar la API key.")
 		return
 	}
-	token := s.reveals.put(sess.AdminID, "api_key", app.ID, key, time.Now().Add(15*time.Minute))
-	redirect(w, r, fmt.Sprintf("/apps/%d?reveal=%s", app.ID, token))
+	exp := time.Now().Add(15 * time.Minute)
+	token := s.reveals.put(sess.AdminID, "api_key", app.ID, key, exp)
+	s.redirectWithReveal(w, r, fmt.Sprintf("/apps/%d", app.ID), token, exp)
 }
 
 func (s *Server) handleAppDelete(w http.ResponseWriter, r *http.Request) {
@@ -204,10 +206,10 @@ func (s *Server) handleAppDelete(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, store.ErrConflict) {
 			msg = "No se puede eliminar la app porque tiene historial de OTP; desactívala en su lugar."
 		}
-		redirectErr(w, r, "/apps/"+strconv.FormatInt(id, 10), msg)
+		s.redirectErr(w, r, "/apps/"+strconv.FormatInt(id, 10), msg)
 		return
 	}
-	redirectOK(w, r, "/apps", "App eliminada.")
+	s.redirectOK(w, r, "/apps", "App eliminada.")
 }
 
 func (s *Server) handleTemplateCreate(w http.ResponseWriter, r *http.Request) {
@@ -223,10 +225,10 @@ func (s *Server) handleTemplateCreate(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, store.ErrConflict) {
 			msg = "Ya existe una plantilla con ese purpose en esta app."
 		}
-		redirectErr(w, r, back, msg)
+		s.redirectErr(w, r, back, msg)
 		return
 	}
-	redirectOK(w, r, back, "Plantilla creada.")
+	s.redirectOK(w, r, back, "Plantilla creada.")
 }
 
 func (s *Server) handleTemplateUpdate(w http.ResponseWriter, r *http.Request) {
@@ -251,10 +253,10 @@ func (s *Server) handleTemplateUpdate(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, store.ErrConflict) {
 			msg = "Ya existe otra plantilla con ese purpose en esta app."
 		}
-		redirectErr(w, r, back, msg)
+		s.redirectErr(w, r, back, msg)
 		return
 	}
-	redirectOK(w, r, back, "Plantilla actualizada.")
+	s.redirectOK(w, r, back, "Plantilla actualizada.")
 }
 
 func (s *Server) handleTemplateDelete(w http.ResponseWriter, r *http.Request) {
@@ -274,8 +276,8 @@ func (s *Server) handleTemplateDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	back := "/apps/" + strconv.FormatInt(tpl.AppID, 10)
 	if err := s.st.DeleteTemplate(r.Context(), id); err != nil {
-		redirectErr(w, r, back, "No se pudo eliminar la plantilla.")
+		s.redirectErr(w, r, back, "No se pudo eliminar la plantilla.")
 		return
 	}
-	redirectOK(w, r, back, "Plantilla eliminada.")
+	s.redirectOK(w, r, back, "Plantilla eliminada.")
 }

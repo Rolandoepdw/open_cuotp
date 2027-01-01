@@ -36,6 +36,11 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvWithConfig(t, nil)
+}
+
+func newTestEnvWithConfig(t *testing.T, mutate func(*config.Config)) *testEnv {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	st, err := store.Open(filepath.Join(t.TempDir(), "web.db"))
 	if err != nil {
@@ -62,10 +67,14 @@ func newTestEnv(t *testing.T) *testEnv {
 	pm.SetTimings(500*time.Millisecond, 2*time.Second, 5*time.Second)
 	go pm.Run(ctx)
 	svc := service.New(st, pm, secret)
-	srv, err := New(config.Config{
+	cfg := config.Config{
 		Port: "0", Host: "127.0.0.1", DatabasePath: "unused", AdminUsername: "admin", AdminPassword: pw,
 		PublicURL: "https://otp.example.test", CookieSecure: false,
-	}, st, svc, pm, secret)
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	srv, err := New(cfg, st, svc, pm, secret)
 	if err != nil {
 		t.Fatalf("web.New: %v", err)
 	}

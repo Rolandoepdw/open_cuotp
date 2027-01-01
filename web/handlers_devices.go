@@ -88,7 +88,8 @@ func (s *Server) handleDevicesPartial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issuePairingCode(r *http.Request, deviceID int64) (string, int64, error) {
-	formatted, _, hash := otp.GeneratePairingCode()
+	formatted, _ := otp.GeneratePairingCode()
+	hash := otp.HashPairingCodeWithSecret(s.secret, formatted)
 	expiresAt := time.Now().Add(pairingCodeTTL).UnixMilli()
 	if err := s.st.SetPairingCode(r.Context(), deviceID, hash, expiresAt); err != nil {
 		return "", 0, err
@@ -158,17 +159,17 @@ func (s *Server) handleDeviceCreate(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	dev, err := s.st.CreateDevice(r.Context(), name)
 	if err != nil {
-		redirectErr(w, r, "/devices", err.Error())
+		s.redirectErr(w, r, "/devices", err.Error())
 		return
 	}
 	code, exp, err := s.issuePairingCode(r, dev.ID)
 	if err != nil {
 		slog.Error("issue pairing code failed", "err", err)
-		redirectErr(w, r, "/devices/"+strconv.FormatInt(dev.ID, 10), "No se pudo generar el código de emparejamiento.")
+		s.redirectErr(w, r, "/devices/"+strconv.FormatInt(dev.ID, 10), "No se pudo generar el código de emparejamiento.")
 		return
 	}
 	token := s.reveals.put(sess.AdminID, "pairing", dev.ID, code, time.UnixMilli(exp))
-	redirect(w, r, fmt.Sprintf("/devices/%d?reveal=%s", dev.ID, token))
+	s.redirectWithReveal(w, r, fmt.Sprintf("/devices/%d", dev.ID), token, time.UnixMilli(exp))
 }
 
 func (s *Server) handleDeviceDetail(w http.ResponseWriter, r *http.Request) {
@@ -189,7 +190,7 @@ func (s *Server) handleDeviceDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	newCode := ""
 	if sess := sessionFrom(r); sess != nil {
-		newCode, _ = s.reveals.take(r.URL.Query().Get("reveal"), sess.AdminID, "pairing", dev.ID)
+		newCode = s.takeReveal(w, r, sess, "pairing", dev.ID)
 	}
 	var exp int64
 	if newCode != "" && dev.PairingExpiresAt != nil {
@@ -302,7 +303,7 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 	back := "/devices/" + strconv.FormatInt(id, 10)
 	maxInflight, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("max_inflight")))
 	if err != nil {
-		redirectErr(w, r, back, "El máximo de envíos concurrentes debe ser un número entero.")
+		s.redirectErr(w, r, back, "El máximo de envíos concurrentes debe ser un número entero.")
 		return
 	}
 	if _, err := s.st.UpdateDevice(r.Context(), id, r.PostFormValue("name"), maxInflight); err != nil {
@@ -310,10 +311,10 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 			s.notFound(w, r)
 			return
 		}
-		redirectErr(w, r, back, err.Error())
+		s.redirectErr(w, r, back, err.Error())
 		return
 	}
-	redirectOK(w, r, back, "Teléfono actualizado.")
+	s.redirectOK(w, r, back, "Teléfono actualizado.")
 }
 
 func (s *Server) handleDevicePairingCode(w http.ResponseWriter, r *http.Request) {
@@ -333,12 +334,12 @@ func (s *Server) handleDevicePairingCode(w http.ResponseWriter, r *http.Request)
 	}
 	code, exp, err := s.issuePairingCode(r, id)
 	if err != nil {
-		redirectErr(w, r, "/devices/"+strconv.FormatInt(id, 10), "No se pudo generar el código de emparejamiento.")
+		s.redirectErr(w, r, "/devices/"+strconv.FormatInt(id, 10), "No se pudo generar el código de emparejamiento.")
 		return
 	}
 	sess := sessionFrom(r)
 	token := s.reveals.put(sess.AdminID, "pairing", id, code, time.UnixMilli(exp))
-	redirect(w, r, fmt.Sprintf("/devices/%d?reveal=%s", id, token))
+	s.redirectWithReveal(w, r, fmt.Sprintf("/devices/%d", id), token, time.UnixMilli(exp))
 }
 
 func (s *Server) handleDevicePause(w http.ResponseWriter, r *http.Request) {
@@ -357,10 +358,10 @@ func (s *Server) setDeviceStatus(w http.ResponseWriter, r *http.Request, status,
 	}
 	back := "/devices/" + strconv.FormatInt(id, 10)
 	if _, err := s.st.SetDeviceStatus(r.Context(), id, status); err != nil {
-		redirectErr(w, r, back, "No se pudo cambiar el estado del teléfono.")
+		s.redirectErr(w, r, back, "No se pudo cambiar el estado del teléfono.")
 		return
 	}
-	redirectOK(w, r, back, okMsg)
+	s.redirectOK(w, r, back, okMsg)
 }
 
 func (s *Server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
@@ -370,11 +371,11 @@ func (s *Server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.st.RevokeDevice(r.Context(), id); err != nil {
-		redirectErr(w, r, "/devices/"+strconv.FormatInt(id, 10), "No se pudo revocar el teléfono.")
+		s.redirectErr(w, r, "/devices/"+strconv.FormatInt(id, 10), "No se pudo revocar el teléfono.")
 		return
 	}
 	s.pool.DisconnectDevice(id)
-	redirectOK(w, r, "/devices", "Teléfono revocado. Su token ya no es válido.")
+	s.redirectOK(w, r, "/devices", "Teléfono revocado. Su token ya no es válido.")
 }
 
 func (s *Server) handleSimUpdate(w http.ResponseWriter, r *http.Request) {
@@ -396,19 +397,19 @@ func (s *Server) handleSimUpdate(w http.ResponseWriter, r *http.Request) {
 	back := "/devices/" + strconv.FormatInt(sim.DeviceID, 10)
 	dailyLimit, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("daily_limit")))
 	if err != nil {
-		redirectErr(w, r, back, "El límite diario de la SIM debe ser un número entero.")
+		s.redirectErr(w, r, back, "El límite diario de la SIM debe ser un número entero.")
 		return
 	}
 	minInterval, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("min_interval_seconds")))
 	if err != nil {
-		redirectErr(w, r, back, "El intervalo mínimo debe ser un número entero de segundos.")
+		s.redirectErr(w, r, back, "El intervalo mínimo debe ser un número entero de segundos.")
 		return
 	}
 	var costSaldo *float64
 	if raw := strings.TrimSpace(r.PostFormValue("sms_cost_saldo_override")); raw != "" {
 		v, err := parseDecimal(raw)
 		if err != nil {
-			redirectErr(w, r, back, "El precio del SMS en saldo debe ser un número.")
+			s.redirectErr(w, r, back, "El precio del SMS en saldo debe ser un número.")
 			return
 		}
 		costSaldo = &v
@@ -417,7 +418,7 @@ func (s *Server) handleSimUpdate(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(r.PostFormValue("saldo_price_cup_override")); raw != "" {
 		v, err := parseDecimal(raw)
 		if err != nil {
-			redirectErr(w, r, back, "El valor del saldo en CUP debe ser un número.")
+			s.redirectErr(w, r, back, "El valor del saldo en CUP debe ser un número.")
 			return
 		}
 		saldoCUP = &v
@@ -426,7 +427,7 @@ func (s *Server) handleSimUpdate(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(r.PostFormValue("titular_app_id")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			redirectErr(w, r, back, "App titular inválida.")
+			s.redirectErr(w, r, back, "App titular inválida.")
 			return
 		}
 		titular = &v
@@ -445,8 +446,8 @@ func (s *Server) handleSimUpdate(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, store.ErrConflict) {
 			msg = "Ese número de SIM ya está registrado en otro teléfono."
 		}
-		redirectErr(w, r, back, msg)
+		s.redirectErr(w, r, back, msg)
 		return
 	}
-	redirectOK(w, r, back, fmt.Sprintf("SIM %d actualizada.", sim.Slot+1))
+	s.redirectOK(w, r, back, fmt.Sprintf("SIM %d actualizada.", sim.Slot+1))
 }
