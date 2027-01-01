@@ -45,7 +45,7 @@ body:
     id: version
     attributes:
       label: Versión o commit
-      placeholder: "v1.0.5 / commit..."
+      placeholder: "v1.0.6 / commit..."
   - type: dropdown
     id: environment
     attributes:

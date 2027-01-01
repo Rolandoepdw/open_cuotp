@@ -343,4 +343,12 @@
   private vulnerability reporting y automated security fixes (comandos en
   `docs/audits/2027-01-01/JUDGE-RESOLUTION.md`); README raíz pendiente del otro
   agente; migrar a compileSdk 37/dependencias tras instalar v1.0.5; rotar contraseña admin ≥12 si aplica;
-  instalar APK v1.0.5 en los teléfonos.
+  instalar APK v1.0.5 en los teléfonos.- `[x]` **Android v1.0.6 / compileSdk 37 (1 ene 2027):** `compileSdk = 37` con
+  `minSdk = 26` y `targetSdk = 36` sin cambios, sin actualizar dependencias de
+  ejecución; 24 tests JVM, lint bloqueante y release firmado OK. Instalado en Redmi 8
+  (Android 10): `versionCode=7`/`versionName=1.0.6`, worker foreground y `/healthz`
+  con 2 dispositivos. Redmi 15 pendiente de instalar por el dueño. CI instala
+  plataformas 37.0/37.2 y build-tools 37.0.0.
+- `[ ]` **Repo aún privado:** los ajustes de seguridad que requieren visibilidad
+  pública (secret scanning + push protection, private vulnerability reporting,
+  automated security fixes) siguen pendientes de ejecutar tras hacerlo público.

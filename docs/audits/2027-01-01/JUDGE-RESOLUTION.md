@@ -143,3 +143,28 @@ producto/operación y los límites aceptados se detallan al final.
   y ejecutar los comandos de ajustes anteriores; migrar a compileSdk 37/dependencias tras instalar v1.0.5; rotar
   la contraseña admin de producción a ≥12 caracteres si no se hizo; instalar APK
   v1.0.5 en los teléfonos.
+## Actualización Android v1.0.6 / compileSdk 37 (1 ene 2027)
+
+- **Decisión del dueño:** avanzar con `compileSdk 37` solo si funciona en el Redmi 8
+  (Android 10 / API 29), manteniendo prioridad de compatibilidad con teléfonos
+  antiguos. Resultado: **funciona**.
+- `android/app/build.gradle.kts`: `compileSdk = 37`, `minSdk = 26` y `targetSdk = 36`
+  sin cambios; `versionCode = 7`, `versionName = "1.0.6"`. No se actualizaron
+  dependencias de ejecución (AGP 9.3.1, Kotlin 2.4.20, OkHttp 4.12.0 y AndroidX
+  actuales) para no introducir riesgos de compatibilidad; los PRs agrupados de
+  Dependabot que exigían SDK 37 quedan diferidos para una revisión dedicada.
+- Verificación local: `testDebugUnitTest` (24 tests), `lintDebug` bloqueante y
+  `assembleRelease` OK; APK v1.0.6 firmado con el certificado release
+  (`apksigner`, `versionCode=7`, `versionName=1.0.6`, `compileSdkVersion=37`,
+  `minSdkVersion=26`, `targetSdkVersion=36`, no debuggable).
+- **Redmi 8:** `adb install -r` `Success`; `versionCode=7`, `versionName=1.0.6`;
+  `WorkerService` en foreground y `/healthz` con `online_devices: 2` (Redmi 8 +
+  Redmi 15). El emparejamiento y las preferencias se conservaron. Redmi 15 queda
+  pendiente de instalar v1.0.6 por el dueño.
+- CI actualizado para instalar `platforms;android-37.0`, `platforms;android-37.2` y
+  `build-tools;37.0.0`; el job Android sigue verificando APK no debuggable y no
+  firmado con clave debug. Run final pendiente de registrar en el commit de docs.
+- **Ajustes GitHub:** el repo continúa **PRIVATE**; `secret scanning`, push
+  protection, private vulnerability reporting y automated security fixes siguen
+  devolviendo 422/404 hasta que el dueño haga público el repo. En cuanto sea público,
+  ejecutar los tres comandos ya documentados o pedírselo al agente.

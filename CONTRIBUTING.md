@@ -9,7 +9,7 @@ como issues.
 Requisitos:
 
 - Go **1.26.12** (el `go.mod` fija la versión; con `GOTOOLCHAIN=auto` se descarga).
-- Para Android: JDK 17 y Android SDK 36 (`compileSdk = 36`).
+- Para Android: JDK 17 y Android SDK 37 (`compileSdk = 37`, `minSdk = 26`, `targetSdk = 36`).
 - Opcional: Python 3 (script de higiene) y Node.js (IaC de Railway / `npm audit`).
 
 Backend:

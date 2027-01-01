@@ -1,8 +1,8 @@
 # android — contrato (EGM)
 
-Worker nativo Kotlin (`com.opencuotp.worker`), `minSdk 26`, `targetSdk 36`, sin Google
-Play Services. APK debug permiten `ws://`; release exige `wss://`. Versión actual
-`1.0.5` (`versionCode 6`).
+Worker nativo Kotlin (`com.opencuotp.worker`), `minSdk 26`, `compileSdk 37`,
+`targetSdk 36`, sin Google Play Services. APK debug permiten `ws://`; release exige
+`wss://`. Versión actual `1.0.6` (`versionCode 7`).
 
 ## Interface
 

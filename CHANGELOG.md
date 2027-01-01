@@ -3,6 +3,14 @@
 Todas las fechas son UTC. El proyecto sigue versionado semántico para el backend
 y el worker Android; el contrato HTTP/WebSocket se versiona por compatibilidad.
 
+## [1.0.6] - 2027-01-01
+
+### Android
+
+- `compileSdk` actualizado a 37 manteniendo `minSdk 26` y `targetSdk 36` para
+  conservar compatibilidad con teléfonos antiguos (verificado en Redmi 8 / Android 10).
+- Sin cambios de dependencias de ejecución respecto a 1.0.5.
+
 ## [1.0.5] - 2027-01-01
 
 ### Security
