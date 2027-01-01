@@ -14,6 +14,7 @@ WORKDIR /app
 COPY --from=build /out/opencuotp /app/opencuotp
 ENV PORT=8080 \
     HOST=0.0.0.0 \
-    DATABASE_PATH=/data/opencuotp.db
+    DATABASE_PATH=/data/opencuotp.db \
+    RETENTION_DAYS=90
 EXPOSE 8080
 ENTRYPOINT ["/app/opencuotp"]
