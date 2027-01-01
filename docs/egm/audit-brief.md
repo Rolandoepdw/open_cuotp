@@ -54,14 +54,14 @@ teléfonos Android emparejados que envían el SMS con `SmsManager` (dual SIM) y 
 - **Dispositivos (ambos en línea; `/healthz` → `online_devices: 2`):**
   - **id 1 — Redmi 15** (`a1332fb9`, `25062RN2DA`, Android 16 / API 36, HyperOS,
     app v1.0.2 instalada por última vez el 31 dic). **Da hotspot a la PC y a la red
-    del entorno de auditoría.** SIM 1 `+5355550000`: activa, titular de KHouse, con
-    saldo. SIM 2 `+5355550000`: configurada en pool compartido pero **inactiva** (sin
+    del entorno de auditoría.** SIM 1 `+5355550101`: activa, titular de KHouse, con
+    saldo. SIM 2 `+5355550102`: configurada en pool compartido pero **inactiva** (sin
     saldo). Autostart de HyperOS («Background autostart») activado; el worker arrancó
     solo tras reinicio real del teléfono (ver §3).
   - **id 2 — Redmi 8** (`bff106320606`, Android 10 / API 29, MIUI 12.5, app v1.0.1;
     la v1.0.2 solo cambia la UI edge-to-edge de Android 15+, no afecta a Android 10).
     **Equipo viejo que se reinicia solo de vez en cuando; tiene PIN de teléfono y PIN
-    de SIM.** SIM 1 `+5355550000`: activa como **Pool compartido**, con saldo; SIM 2
+    de SIM.** SIM 1 `+5355550103`: activa como **Pool compartido**, con saldo; SIM 2
     sin SIM. Autostart de MIUI activado en Seguridad → Inicio automático. El teléfono
     puede no estar conectado por USB (normalmente solo el Redmi 15 lo está).
     Play Store **deshabilitado a propósito** en este equipo (ver §4).
@@ -76,13 +76,13 @@ teléfonos Android emparejados que envían el SMS con `SmsManager` (dual SIM) y 
 - `go test -count=1 ./...` y `go vet ./...` en verde antes de v1.0.2; la v1.0.2 solo
   tocó UI Android (`assembleDebug` y `assembleRelease` → `BUILD SUCCESSFUL`).
 - **SMS reales E2E** (cada uno cuesta 2 saldo / 11.11 CUP; no repetir sin permiso):
-  1. Titular Redmi 15 → `+5355550000`: `otp_05d78620120ff1731048c4a9`, `verified`,
+  1. Titular Redmi 15 → `+5355550103`: `otp_05d78620120ff1731048c4a9`, `verified`,
      `delivered`, crudos `SENT -1`, `DELIVERED -1`.
   2. Failover real (Redmi 15 pausado en panel) → SIM 1 Redmi 8:
-     `otp_d8cd1300feac9fa982a548a9`, destino `+5355550000`, `verified`, `delivered`,
+     `otp_d8cd1300feac9fa982a548a9`, destino `+5355550103`, `verified`, `delivered`,
      crudos `-1/-1`, costo 2.00 saldo / 11.11 CUP. Redmi 15 reanudado.
   3. v1.0.1, pool Redmi 8: `otp_23ae9856e32dff51d8589a4c` (`v101-pool-2`), destino
-     `+5355550000`, `verified`, `delivered`. Durante esta prueba el `DELIVERED -1`
+     `+5355550101`, `verified`, `delivered`. Durante esta prueba el `DELIVERED -1`
      llegó antes que el `SENT`; se corrigió el backend (`reconcileStoredDelivery` en
      `internal/pool/manager.go`) y tras redeploy el replay dejó el job en `delivered`.
 - **Arranque directo / autostart:**

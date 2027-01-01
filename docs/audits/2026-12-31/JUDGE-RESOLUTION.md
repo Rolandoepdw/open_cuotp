@@ -96,3 +96,44 @@ documental del informe también quedó corregido.
 - Android no tiene arnés de tests instrumentados; las correcciones de JobStore/Wire se
   verificaron con simulación SQLite y las de WorkerService con compilación + revisión
   estática.
+
+## Actualización post-auditoría (1 ene 2027)
+
+- **AUD-27 residual:** el panel de emparejamiento está envuelto en `#pairing-live` con
+  `hx-get="/partials/devices/{id}/pairing"` cada 5 s; mientras hay código/QR visible queda
+  bloqueado (`data-code-lock` + `canRefreshPairing`) y se libera al vencer. Parcial nuevo
+  `handleDevicePairingPartial` + `pairing_live_partial`; cubierto por
+  `TestAuditDevicePartialsAndChrome`.
+- **AUD-30 residual:** `MarkAttemptSent` reconcilia `sent_result_code` cuando el intento ya
+  estaba `sent` (replay de un worker viejo con `0` y luego código crudo real), sin cambiar
+  estado ni contabilidad; `TestAuditLateSentReconcilesRawCodeOnAlreadySentAttempt`.
+- **AUD-20 ampliado:** además de la retención automática (`RETENTION_DAYS=90` explícito en
+  `Dockerfile`, variable fijada en Railway y test de `config.Load`), se añadió borrado
+  manual de registros terminales desde el detalle (`POST /logs/{id}/delete` con CSRF y
+  confirmación, cascada de job/intentos; rechaza pendientes o jobs en cola). La UI muestra
+  «Limpieza» solo en terminales. `TestAuditDeleteOTPRequestTerminalOnly` y
+  `TestAuditDeleteLogRecordTerminalOnly`.
+- **Móvil (390×844):** navegación inferior fija de 6 accesos (sin scroll horizontal oculto),
+  tablas de Registros y Métricas convertidas en tarjetas etiquetadas en móvil, títulos
+  largos con `overflow-wrap:anywhere`. QA automática en navegador real: 10 páginas sin
+  desbordes en local (datos ficticios) y producción; capturas en
+  `docs/egm/evidence/qa-mobile/`. Flujos PRG comprobados en navegador: código de
+  emparejamiento de un solo uso con bloqueo del panel, crear app no re-muestra la API key
+  al recargar y borrar registro muestra toast y desaparece.
+- **Android v1.0.4 / versionCode 5:** icono adaptativo (fondo naranja a sangre, sin borde
+  blanco; verificado en el launcher del Redmi 8), `UrlTools` rechaza esquemas
+  desconocidos, tests JVM `UrlToolsTest`/`WireTest` (11 tests) y `lintDebug`; APK firmado
+  con el mismo certificado. Redmi 8 actualizado por ADB (`Success`, foreground service y
+  `/healthz` 2 en línea). Redmi 15 permanece en v1.0.3 (equipo compatible); instalar
+  v1.0.4 cuando se conecte por USB para actualizar el icono.
+- **CI y limpieza pública:** `.github/workflows/ci.yml` ejecuta Go (gofmt, vet, tests,
+  build) y Android (tests unitarios, lint, `assembleRelease`); `android/gradlew` con bit
+  ejecutable; `.tmp/pool.test.exe` (artefacto de 18 MB con números reales) eliminado del
+  índice de Git. Números personales en `docs/egm/audit-brief.md` y `docs/egm/checklist.md`
+  sustituidos por ficticios `+53555501xx`; escaneo de secretos de `.env`/Railway contra
+  archivos rastreados sin coincidencias. README raíz no se tocó (lo edita otro agente).
+- **Producción:** redeploy Railway `SUCCESS`; assets `?v=20261231e`; `/healthz`
+  `{"online_devices":2,"status":"ok"}`; `/partials/devices/1/pairing` devuelve el panel,
+  el detalle incluye `pairing-live`/«Limpieza» y `RETENTION_DAYS=90` está fijado como
+  variable de Railway. Los 5 registros de prueba de producción se conservaron (el borrado
+  es manual y no se tocó sin pedirlo).

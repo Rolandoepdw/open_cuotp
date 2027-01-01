@@ -71,15 +71,15 @@
 - [x] Recuperación tras `am force-stop`: `/healthz` pasó de 0 a 1 dispositivo en línea
       al relanzar la app.
 - [x] **Prueba de SMS real** (31 dic 2026): `POST /v1/otp/send` → HTTP 200 en 2.6 s,
-      `request_id otp_05d78620120ff1731048c4a9`, destino `+5355550000` (SIM 1 del Redmi 8),
-      enviado desde la SIM 1 del Redmi 15 (`+5355550000`). SMS recibido:
+      `request_id otp_05d78620120ff1731048c4a9`, destino `+5355550103` (SIM 1 del Redmi 8),
+      enviado desde la SIM 1 del Redmi 15 (`+5355550101`). SMS recibido:
       `KHouse: tu codigo es 610657. Vence en 5 min.`. Recibos crudos del operador:
       `SENT -1`, `DELIVERED -1`. Código incorrecto → 400; código correcto → 200
       `verified:true`; `GET` estado → `status:"verified", send_status:"delivered"`.
       Costo registrado: 2.00 saldo / 11.11 CUP; métricas: 1 solicitud, 1 enviado,
       1 entregado, 1 verificado, 100 % entrega/verificación, 11.11 CUP de gasto.
 - [x] Tarifa configurada: 2 saldo por SMS y 5.5556 CUP por saldo (2000 CUP / 360 saldo,
-      180 SMS por recarga → 11.11 CUP/SMS). SIM 2 del Redmi 15 (`+5355550000`) quedó
+      180 SMS por recarga → 11.11 CUP/SMS). SIM 2 del Redmi 15 (`+5355550102`) quedó
       configurada pero inactiva por no tener saldo; suavizado el aviso de «sin configurar»
       para no marcar SIM inactivas con número.
 - [x] **Redmi 8 instalado, emparejado y operativo** (31 dic 2026): dispositivo id 2
@@ -97,11 +97,11 @@
 - [x] **Redmi 8 emparejado y configurado**: `POST /api/worker/pair` con código de un solo
       uso; worker conectado por `wss://`; permisos `SEND_SMS` y `READ_PHONE_STATE`
       concedidos y batería sin restricciones (whitelist). SIM 1 detectada (Cubacel, señal
-      4/4) configurada como `+5355550000`, activa, **Pool compartido**; SIM 2 sin SIM.
+      4/4) configurada como `+5355550103`, activa, **Pool compartido**; SIM 2 sin SIM.
       `/healthz` reporta `online_devices: 2`.
 - [x] **Failover real titular→pool** (31 dic 2026): con Redmi 15 pausado desde el panel,
       `POST /v1/otp/send` (`Idempotency-Key: real-pool-test-1`) → HTTP 200 en 3.08 s,
-      `otp_d8cd1300feac9fa982a548a9`, destino `+5355550000`. El SMS salió desde la SIM 1
+      `otp_d8cd1300feac9fa982a548a9`, destino `+5355550103`. El SMS salió desde la SIM 1
       del Redmi 8 (pool), se recibió en el Redmi 8:
       `KHouse: tu codigo es 215056. Vence en 5 min.`; recibo crudo `SENT -1`,
       `DELIVERED -1` también en Android 10; código incorrecto → 400; correcto → 200
@@ -138,7 +138,7 @@
       por ADB en esta configuración; el listener incluye `ime()`.
 - [x] **E2E con v1.0.1 y bug de entrega descubierto/corregido**: con Redmi 15 pausado,
       `Idempotency-Key: v101-pool-2` → `otp_23ae9856e32dff51d8589a4c`, HTTP 200 en
-      7.05 s, SMS desde SIM 1 del Redmi 8 hacia `+5355550000`, código recibido y
+      7.05 s, SMS desde SIM 1 del Redmi 8 hacia `+5355550101`, código recibido y
       verificado (400 incorrecto / 200 `verified:true`), 2.00 saldo / 11.11 CUP. El
       recibo `DELIVERED -1` llegó antes que el `SENT`; el job quedó en `sent` pese a
       tener el recibo. Se corrigió `markSent` para reconciliar el recibo ya guardado
@@ -183,6 +183,35 @@
       Backend/web redesplegado en Railway (`SUCCESS`, `online_devices: 2`, assets
       `v=20261231d`); APK v1.0.3 compilado (no instalado: sin dispositivos ADB al
       cierre).
+- [x] **Cierre post-auditoría y preparación pública (1 ene 2027):**
+  - AUD-27: panel de emparejamiento dentro de `#pairing-live` con parcial
+    `/partials/devices/{id}/pairing` cada 5 s, bloqueado mientras hay código/QR visible
+    (`data-code-lock` + `canRefreshPairing`) y liberado al vencer.
+  - AUD-30: `MarkAttemptSent` reconcilia el `sent_result_code` crudo en intentos ya
+    `sent` (replay de worker viejo con 0) sin alterar estado/contabilidad.
+  - Limpieza de datos de prueba: `DeleteOTPRequest` + `POST /logs/{id}/delete` con CSRF,
+    confirmación y cascada; rechaza solicitudes pendientes o jobs en cola. UI «Limpieza»
+    solo en registros terminales. Producción conserva sus 5 registros de prueba.
+  - Retención: `RETENTION_DAYS=90` explícito en `Dockerfile`, defaults/validación testeados
+    y variable fijada en Railway; `0` desactiva.
+  - Móvil 390×844: navegación inferior fija de 6 accesos, tablas de Registros/Métricas en
+    tarjetas etiquetadas, títulos largos con `overflow-wrap:anywhere`; 0 desbordes
+    horizontales en 10 páginas (local con datos ficticios y producción); capturas en
+    `docs/egm/evidence/qa-mobile/`. Flujos PRG verificados en navegador real (código de
+    emparejamiento de un solo uso con bloqueo, crear app sin re-mostrar la API key al
+    recargar, borrado con toast).
+  - Android v1.0.4 / versionCode 5: icono adaptativo naranja a sangre sin borde blanco
+    (verificado en el launcher del Redmi 8), `UrlTools` rechaza esquemas desconocidos,
+    11 tests JVM (`UrlToolsTest`/`WireTest`), `lintDebug` y `assembleRelease` OK; APK
+    firmado con el mismo certificado. Redmi 8 actualizado por ADB y en línea; Redmi 15
+    sigue en v1.0.3 (instalar v1.0.4 cuando se conecte por USB para actualizar el icono).
+  - CI `.github/workflows/ci.yml` (Go: gofmt, vet, tests, build; Android: tests, lint,
+    release); `gradlew` ejecutable; `.tmp/pool.test.exe` fuera del repo; números reales de
+    `docs/egm/audit-brief.md` y este checklist sustituidos por ficticios `+53555501xx`;
+    escaneo de secretos sin coincidencias. README raíz sin tocar (otro agente).
+  - Producción: redeploy `SUCCESS`, assets `?v=20261231e`, `/healthz` con
+    `online_devices: 2`, parcial de emparejamiento y «Limpieza» verificados, retención 90
+    en Railway.
 
 ## Riesgos y supuestos abiertos
 
@@ -194,14 +223,12 @@
   (foreground) y `/healthz` volvió a `online_devices: 2` en ~50 s. Requiere activar
   Autostart en Seguridad (el `cmd appops set ... 10008 allow` aislado se revirtió en
   el siguiente arranque de MIUI 12.5; el toggle de Seguridad persistió).
-- `[⚠️]` Redmi 15 (HyperOS/Android 16): v1.0.2 y «Background autostart»
-  activados; el usuario reinició el equipo y el worker arrancó solo antes del primer
-  desbloqueo (ver arriba). La actualización del APK por ADB (`MY_PACKAGE_REPLACED`)
-  sigue necesitando abrir la app manualmente tras `adb install -r`; no se observó
-  auto-arranque por esa vía. **v1.0.3 (watchdog de handshake, authRejected persistido,
-  replay de los 500 más recientes, etc.) está compilada en
-  `android/app/build/outputs/apk/release/app-release.apk` pero no instalada aún**:
-  al cierre de la resolución de auditoría no había equipos conectados por ADB.
+- `[⚠️]` Redmi 15 (HyperOS/Android 16): v1.0.3 instalada y emparejada; el usuario
+  confirmó que el autostart funciona con la versión nueva. La actualización del APK por
+  ADB (`MY_PACKAGE_REPLACED`) sigue necesitando abrir la app manualmente tras
+  `adb install -r`. La v1.0.4 (icono adaptativo sin borde blanco + `UrlTools` estricto,
+  solo cambios de UI/entrada) está pendiente de instalar en el Redmi 15 cuando se conecte
+  por USB; el Redmi 8 ya la tiene y el backend sigue siendo compatible.
 - `[⚠️]` Redmi 8 es un equipo viejo que se reinicia solo de vez en cuando y tiene PIN
   de teléfono y PIN de SIM. Tras un reinicio espontáneo el worker puede reconectar por
   WiFi/arranque directo, pero la SIM queda PIN-locked y no podrá enviar SMS hasta
@@ -253,3 +280,12 @@
 | Reparación Redmi 8 | GMS `26.36.35` corrupto → fábrica `21.06.13`; Ajustes estable, 0 crashes |
 | Aviso «sin configurar» | Desaparece tras configurar SIM 1 y SIM 2 (inactiva con número) |
 | Espaciado Resumen | `#overview-live` con gap 20px/16px en producción; CSS `v=20261231c` verificado y capturas 1440/390 revisadas |
+| Post-auditoría v2 Go | `go test -count=1 ./...` (config, otp, pool, service, store, web) `ok`; `go vet ./...` sin hallazgos; `gofmt` limpio |
+| Post-auditoría Android v1.0.4 | `testDebugUnitTest` (11 tests), `lintDebug` y `assembleRelease` `BUILD SUCCESSFUL`; `apksigner` mismo certificado SHA-256 `6cb156e1…28c9` |
+| Redmi 8 v1.0.4 | `adb install -r` `Success`; `versionCode=5 versionName=1.0.4`; `WorkerService` foreground; `/healthz` 2 en línea |
+| Icono adaptativo | Launcher Redmi 8: fondo naranja a sangre, sin borde blanco |
+| Retención | `RETENTION_DAYS=90` en `Dockerfile` y variable de Railway; tests de default/0/inválido en `internal/config` |
+| QA móvil local | 390×844 sobre `qa.db` con datos ficticios: 10 páginas sin desbordes; PRG pairing/app/delete OK; capturas `docs/egm/evidence/qa-mobile/` |
+| QA móvil producción | 390×844: login, Resumen, Métricas, Registros, Apps, Teléfonos, Ajustes, app, teléfono y log sin desbordes ni expansión de viewport |
+| Producción post-auditoría | Assets `?v=20261231e`; `/healthz` `{"online_devices":2,"status":"ok"}`; `/partials/devices/1/pairing` 200 con panel; detalle de log con «Limpieza»/`/delete` |
+| CI | `.github/workflows/ci.yml` en `main`; mismos comandos verificados en local antes de publicar |

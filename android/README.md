@@ -40,6 +40,18 @@ Play Services. APK debug permiten `ws://`; release exige `wss://`. Versión actu
   recibo de entrega; `listReplayable` toma los 500 terminales más recientes y los devuelve
   en orden cronológico; `touchSending` refresca `updated_at` sin cerrar filas ambiguas.
 - `net.Wire` — JSON de protocolo; `jobEvents` reconstruye el prefijo idempotente.
+- `net.UrlTools` — normaliza la URL base (minúsculas, `ws/wss`→`http/https`, `https://`
+  por defecto, sin barra final) y rechaza esquemas distintos de `http/https/ws/wss`.
+- Icono adaptativo `mipmap-anydpi-v26/ic_launcher` con fondo `#EF6A3A` a sangre y
+  foreground vectorial centrado (sin borde blanco); el logo in-app usa
+  `drawable/ic_launcher`.
+
+## Tests
+
+- `.\gradlew.bat testDebugUnitTest` — tests JVM de `UrlTools` y `Wire` (replay de
+  códigos crudos SENT/DELIVERED, fallback legado y frames de protocolo).
+- `.\gradlew.bat lintDebug` y `.\gradlew.bat assembleRelease`; CI en
+  `.github/workflows/ci.yml`.
 
 ## Invariants
 
