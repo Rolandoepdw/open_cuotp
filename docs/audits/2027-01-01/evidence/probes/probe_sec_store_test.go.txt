@@ -1,0 +1,24 @@
+package store
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+)
+
+func TestProbeDefaultAdminPasswordAccepted(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "sec.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	created, err := st.EnsureBootstrapAdmin(ctx, "admin", "change-me-now")
+	if err != nil || !created {
+		t.Fatalf("bootstrap with .env.example default failed: created=%v err=%v", created, err)
+	}
+	if _, err := st.AuthenticateAdmin(ctx, "admin", "change-me-now"); err != nil {
+		t.Fatalf("login with default password failed: %v", err)
+	}
+	t.Logf("PROBE default ADMIN_PASSWORD from .env.example accepted and authenticates")
+}

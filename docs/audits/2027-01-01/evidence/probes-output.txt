@@ -1,0 +1,31 @@
+﻿=== RUN   TestProbeSecurityHeadersAndHealth
+2027/01/01 10:30:17 INFO http method=POST path=/login status=303 ms=50
+2027/01/01 10:30:17 INFO http method=GET path=/ status=200 ms=0
+2027/01/01 10:30:17 INFO http method=GET path=/login status=200 ms=1
+    probe_sec_test.go:20: PROBE GET /login status=200 headers: CSP="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'" XFO="DENY" Referrer="same-origin" HSTS="" Cache="no-store"
+    probe_sec_test.go:29: PROBE GET /healthz unauth status=200 body={"online_devices":0,"status":"ok","time":"2027-01-01T15:30:17Z"}
+--- PASS: TestProbeSecurityHeadersAndHealth (0.12s)
+=== RUN   TestProbeLoginBodySizeLimit
+2027/01/01 10:30:17 INFO http method=POST path=/login status=303 ms=51
+2027/01/01 10:30:17 INFO http method=GET path=/ status=200 ms=0
+2027/01/01 10:30:18 INFO http method=POST path=/login status=401 ms=67
+    probe_sec_test.go:50: PROBE POST /login 2097186 bytes status=401 elapsed=67.0854ms
+--- PASS: TestProbeLoginBodySizeLimit (0.19s)
+=== RUN   TestProbeRevealTokenInURLQuery
+2027/01/01 10:30:18 INFO http method=POST path=/login status=303 ms=48
+2027/01/01 10:30:18 INFO http method=GET path=/ status=200 ms=0
+2027/01/01 10:30:18 INFO http method=POST path=/apps status=303 ms=0
+2027/01/01 10:30:18 INFO http method=GET path=/apps/1 status=200 ms=0
+    probe_sec_test.go:59: PROBE POST /apps status=200 finalURL=http://127.0.0.1:39616/apps/1?reveal=rv_<redacted-ephemeral-test-token> bodyHasKey=true
+2027/01/01 10:30:18 INFO http method=GET path=/apps/1 status=200 ms=0
+2027/01/01 10:30:18 INFO http method=GET path=/apps/1 status=200 ms=0
+    probe_sec_test.go:66: PROBE GET reveal URL again exposes key: false
+--- PASS: TestProbeRevealTokenInURLQuery (0.12s)
+PASS
+ok  	github.com/Rolandoepdw/open_cuotp/web	0.448s
+=== RUN   TestProbeDefaultAdminPasswordAccepted
+    probe_sec_test.go:23: PROBE default ADMIN_PASSWORD from .env.example accepted and authenticates
+--- PASS: TestProbeDefaultAdminPasswordAccepted (0.11s)
+PASS
+ok  	github.com/Rolandoepdw/open_cuotp/internal/store	0.127s
+

@@ -1,0 +1,68 @@
+package web
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestProbeSecurityHeadersAndHealth(t *testing.T) {
+	env := newTestEnv(t)
+	resp, err := http.Get(env.ts.URL + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	t.Logf("PROBE GET /login status=%d headers: CSP=%q XFO=%q Referrer=%q HSTS=%q Cache=%q",
+		resp.StatusCode, resp.Header.Get("Content-Security-Policy"), resp.Header.Get("X-Frame-Options"),
+		resp.Header.Get("Referrer-Policy"), resp.Header.Get("Strict-Transport-Security"), resp.Header.Get("Cache-Control"))
+	hr, err := http.Get(env.ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(hr.Body)
+	hr.Body.Close()
+	t.Logf("PROBE GET /healthz unauth status=%d body=%s", hr.StatusCode, strings.TrimSpace(string(b)))
+}
+
+func TestProbeLoginBodySizeLimit(t *testing.T) {
+	env := newTestEnv(t)
+	// 2 MiB urlencoded body to public login endpoint.
+	pad := strings.Repeat("A", 2<<20)
+	form := "username=admin&password=wrong&pad=" + pad
+	req, err := http.NewRequest(http.MethodPost, env.ts.URL+"/login", strings.NewReader(form))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := &http.Client{Timeout: 20 * time.Second}
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	t.Logf("PROBE POST /login %d bytes status=%d elapsed=%s", len(form), resp.StatusCode, time.Since(start))
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		t.Fatalf("unexpected 413 body limit present")
+	}
+}
+
+func TestProbeRevealTokenInURLQuery(t *testing.T) {
+	env := newTestEnv(t)
+	status, body, finalURL := env.postForm("/apps", url.Values{"name": {"SecProbe"}}, true)
+	t.Logf("PROBE POST /apps status=%d finalURL=%s bodyHasKey=%v", status, finalURL, strings.Contains(body, "api-key-value"))
+	if !strings.Contains(finalURL, "reveal=rv_") {
+		t.Fatalf("expected reveal token in URL, got %s", finalURL)
+	}
+	// Reusing the same URL (token already consumed) should not reveal a key again.
+	env.get(strings.TrimPrefix(finalURL, env.ts.URL))
+	_, body2 := env.get(strings.TrimPrefix(finalURL, env.ts.URL))
+	t.Logf("PROBE GET reveal URL again exposes key: %v", strings.Contains(body2, "api-key-value"))
+	_ = fmt.Sprint()
+}
