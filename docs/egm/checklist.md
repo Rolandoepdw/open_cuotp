@@ -331,15 +331,16 @@
 - `[x]` **CI de publicación:** `go test -race`, `go mod verify`, sintaxis del
   entrypoint, build estático, `assembleDebug`+`assembleRelease`, verificación de APK
   no debuggable/no debug-signed, timeouts y `workflow_dispatch`; CodeQL (Go) y
-  dependency-review activados condicionalmente cuando el repo sea público. Run
-  `53181614482` verde.
+  dependency-review activados condicionalmente cuando el repo sea público. Runs
+  `53181614482` y `53182386582` verdes.
 - `[x]` **Dependabot agrupado mensual** (minor/patch); cerrados los 7 PRs iniciales y
-  ramas; quedan PRs agrupados #8/#9 para revisar tras instalar el APK v1.0.5.
+  ramas. Los PRs agrupados #8/#9 también se cerraron porque okhttp-android 5.5.1 y
+  androidx.core 1.20.0 exigen compileSdk 37; migración diferida tras instalar v1.0.5.
 - `[x]` **Higiene/historia:** segunda reescritura para anonimizar seriales ADB y rutas
   locales; escaneo de todos los blobs sin teléfonos no ficticios ni esos datos;
   `check_hygiene.py` ampliado; `hygiene OK: 194 tracked files checked`.
 - `[ ]` **Tras hacer público el repo:** activar secret scanning + push protection,
   private vulnerability reporting y automated security fixes (comandos en
   `docs/audits/2027-01-01/JUDGE-RESOLUTION.md`); README raíz pendiente del otro
-  agente; revisar PRs Dependabot #8/#9; rotar contraseña admin ≥12 si aplica;
+  agente; migrar a compileSdk 37/dependencias tras instalar v1.0.5; rotar contraseña admin ≥12 si aplica;
   instalar APK v1.0.5 en los teléfonos.

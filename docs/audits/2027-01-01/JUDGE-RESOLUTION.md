@@ -118,10 +118,10 @@ producto/operación y los límites aceptados se detallan al final.
   Añadidos workflows condicionados a repo público (`if: !github.event.repository.private`):
   CodeQL (Go) y dependency-review en PRs; en privado se marcan skipped sin fallar.
   Dependabot pasó a actualizaciones **mensuales agrupadas** (minor/patch) con límites;
-  los 7 PRs individuales iniciales se cerraron y ramas eliminadas. Quedaron abiertos
-  los PRs agrupados #8 (Android minor/patch) y #9 (okhttp 5) para revisar tras instalar
-  v1.0.5; no se fusionaron antes de instalar el APK para no cambiar dependencias del
-  build actual.
+  los 7 PRs individuales iniciales se cerraron y ramas eliminadas. Dependabot abrió después los PRs #8/#9; ambos fallaron CI porque
+  okhttp-android 5.5.1 y androidx.core 1.20.0 exigen compileSdk 37, así que se cerraron
+  y se eliminaron sus ramas. La migración a compileSdk 37 queda diferida para después de
+  instalar el APK v1.0.5 (no se cambian dependencias del build actual).
 - **Metadatos GitHub:** topics añadidos (`android`, `cuba`, `golang`, `htmx`, `kotlin`,
   `otp`, `railway`, `self-hosted`, `sms`, `sms-gateway`, `sqlite`),
   `delete_branch_on_merge=true`; workflow permissions por defecto `read`.
@@ -135,11 +135,11 @@ producto/operación y los límites aceptados se detallan al final.
   teléfonos no ficticios, seriales o rutas locales. `check_hygiene.py` ampliado
   (`*.apk`, `*.aab`, `*.p12`, `*.pem`, `*.key`, `.env.*` salvo `.env.example`).
   `python scripts/check_hygiene.py` → `hygiene OK: 194 tracked files checked`.
-- **Verificación:** CI run `53181614482` verde (Go con race detector, govulncheck, npm
+- **Verificación:** CI runs `53181614482` y `53182386582` verdes (Go con race detector, govulncheck, npm
   audit, Docker, higiene; Android 24 tests, lint, debug/release, firma no debug).
   Producción sin cambios funcionales en este pulido; sigue `online_devices: 2`.
 - **Pendientes / decisiones:** README raíz sigue sin tocar (lo reescribe el otro
   agente; debe enlazar LICENSE y actualizar versión/seguridad); hacer público el repo
-  y ejecutar los comandos de ajustes anteriores; revisar PRs Dependabot #8/#9; rotar
+  y ejecutar los comandos de ajustes anteriores; migrar a compileSdk 37/dependencias tras instalar v1.0.5; rotar
   la contraseña admin de producción a ≥12 caracteres si no se hizo; instalar APK
   v1.0.5 en los teléfonos.
