@@ -138,8 +138,12 @@ Errors: `{ "error": "code", "message": "human text", ...extra }`.
 ## OTP and limits
 
 - Code: `crypto/rand`, default 6 digits (4–8 configurable). Stored as HMAC-SHA256
-  (per-install secret) plus AES-GCM ciphertext while pending so failover can
-  re-render the SMS; ciphertext is cleared on `sent`, verify, expiry or lock.
+  plus AES-GCM ciphertext while pending so failover can re-render the SMS; ciphertext
+  and code hash are cleared on terminal states (verify, expiry, lock, dispatch fail).
+  The master secret comes from `OTP_SECRET` (32 bytes base64, external to SQLite);
+  HTTPS deployments fail closed without it. Plain-http local dev may fall back to a
+  legacy DB-stored secret with a warning; when `OTP_SECRET` is set any legacy DB secret
+  row is deleted. Pairing-code verifiers use HMAC with the same master key.
   TTL is validated in whole minutes (60–3600 s, multiple of 60) so `{minutes}`
   in the SMS is exact. Template validation uses the app's effective digits/TTL
   and settings/app changes that would make any saved template overflow one
@@ -172,7 +176,11 @@ Errors: `{ "error": "code", "message": "human text", ...extra }`.
   not consume them. Verification rate is `verified / sent`; dispatch failures are
   shown separately in the funnel.
 - Terminal OTP history is purged after `RETENTION_DAYS` (default 90; 0 disables)
-  with its jobs/attempts; pending requests and queued jobs are never purged.
+  with its jobs/attempts; pending requests and queued jobs are never purged. Manual
+  terminal delete is available per log. SQLite runs with `secure_delete=ON` and a
+  WAL checkpoint/truncate after deletes, so deleted rows are zeroed rather than left
+  in free pages/WAL; backups still copy the whole live DB (including non-terminal
+  data) and must be encrypted and access-restricted. DB directory/file are 0700/0600.
 
 ## Dashboard (server-rendered, embedded)
 
@@ -196,13 +204,24 @@ settings (global limits, costs, admin password). CSRF token per session.
   the newest 500 terminal rows; raw SENT codes are stored even if DELIVERED
   arrives first; 401/403 rejection persists until re-pair; per-subscription
   `SmsManager`; explicit `PendingIntent` broadcasts for SENT and DELIVERED.
-- Pairing via URL + code form (and QR scan when dependency builds cleanly).
-- Release build points to WSS; debug build allows cleartext for local LAN tests.
+- Pairing via URL + code form and QR scan; a scanned QR always shows origin, code
+  and an SMS-control warning requiring explicit confirmation before pairing.
+- Release build requires HTTPS/WSS and validates that pairing `ws_url` matches the
+  entered server origin (scheme/host/port, path `/ws/worker`); changing server origin
+  requires unpair/re-pair and never reuses the old bearer token. Debug build allows
+  cleartext for local LAN tests.
+- Local job SQLite clears phone/body on terminal states, prunes ambiguous rows after
+  24 h and terminal rows after 48 h, enables `secure_delete`, wipes legacy CE DBs and
+  is cleared on unpair/re-pair. Backup/D2D transfer is excluded via `dataExtractionRules`;
+  `BootReceiver` is not exported.
 
 ## Deployment
 
-- Local: `go run ./cmd/opencuotp` with `.env`; SQLite file under `./data`.
-- Railway Free: one service, volume mounted at `/data`, Dockerfile build,
-  `DATABASE_PATH=/data/opencuotp.db`, `PORT` from Railway, `PUBLIC_URL` for QR.
-  US East region; HTTPS/WSS automatic. Worker in Cuba connects directly.
+- Local: `go run ./cmd/opencuotp` with `.env` (set `ADMIN_PASSWORD`, min 12 chars).
+- Railway Free: one service, volume mounted at `/data`, Dockerfile build (non-root
+  UID 10001, `su-exec`, `/data` fixed to 0600/0700 at start), `DATABASE_PATH=/data/opencuotp.db`,
+  `PORT` from Railway, `PUBLIC_URL` for QR, `COOKIE_SECURE=true`,
+  `TRUSTED_PROXY_HOPS=1`, and `OTP_SECRET` from the platform secret store (32 random
+  bytes base64). Base images are pinned by digest. US East region; HTTPS/WSS automatic.
+  Worker in Cuba connects directly.
 - Healthcheck `GET /healthz`.

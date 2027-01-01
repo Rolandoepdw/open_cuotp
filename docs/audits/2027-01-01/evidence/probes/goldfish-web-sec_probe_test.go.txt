@@ -1,0 +1,409 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/config"
+	"github.com/Rolandoepdw/open_cuotp/internal/otp"
+	"github.com/Rolandoepdw/open_cuotp/internal/pool"
+	"github.com/Rolandoepdw/open_cuotp/internal/service"
+	"github.com/Rolandoepdw/open_cuotp/internal/store"
+)
+
+type probeEnv struct {
+	h  http.Handler
+	st *store.Store
+	pw string
+}
+
+func newProbeEnv(t *testing.T) *probeEnv {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "probe.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	settings, err := st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.ResendCooldownSeconds = 0
+	settings.MaxOTPPerRecipientPerDay = 100
+	if _, err := st.UpdateSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	const pw = "Sup3rSecretPass!"
+	if _, err := st.EnsureBootstrapAdmin(ctx, "admin", pw); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := st.Secret(ctx, "otp_secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := pool.NewManager(st)
+	svc := service.New(st, pm, secret)
+	srv, err := New(config.Config{
+		Port: "0", Host: "127.0.0.1", PublicURL: "https://otp.example.test",
+		CookieSecure: false, AdminUsername: "admin", AdminPassword: pw,
+	}, st, svc, pm, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &probeEnv{h: srv.Handler(), st: st, pw: pw}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+func probeLogin(h http.Handler, remote, xff, user, pass string) int {
+	form := url.Values{"username": {user}, "password": {pass}}
+	req := httptest.NewRequest(http.MethodPost, "http://otp.example.test/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if xff != "" {
+		req.Header.Set("X-Forwarded-For", xff)
+	}
+	req.RemoteAddr = remote
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// SEC-WEB-01: with one TCP peer address (as behind an L7 reverse proxy), 8
+// anonymous failures lock out the legitimate admin even with the right
+// password and rotating X-Forwarded-For.
+func TestSecProbeLoginLockoutSharedPeer(t *testing.T) {
+	// Control: distinct TCP peer addresses behave independently.
+	direct := newProbeEnv(t)
+	for i := 0; i < 8; i++ {
+		if code := probeLogin(direct.h, "198.51.100.7:4000", "", "admin", "wrong-password"); code != http.StatusUnauthorized {
+			t.Fatalf("direct attacker attempt %d: status=%d, want 401", i, code)
+		}
+	}
+	if code := probeLogin(direct.h, "203.0.113.9:5000", "", "admin", direct.pw); code != http.StatusSeeOther {
+		t.Fatalf("direct admin login with distinct peer: status=%d, want 303", code)
+	}
+	t.Logf("control (distinct peer IPs): admin login after attacker failures -> 303")
+
+	// Proxy: both attacker and admin arrive from the same proxy peer address.
+	proxy := newProbeEnv(t)
+	proxyPeer := "10.0.0.5:44321"
+	for i := 0; i < 8; i++ {
+		code := probeLogin(proxy.h, proxyPeer, fmt.Sprintf("198.51.100.%d", i+1), "admin", "wrong-password")
+		if code != http.StatusUnauthorized {
+			t.Fatalf("proxy attacker attempt %d: status=%d, want 401", i, code)
+		}
+	}
+	adminCode := probeLogin(proxy.h, proxyPeer, "203.0.113.77", "admin", proxy.pw)
+	if adminCode != http.StatusTooManyRequests {
+		t.Fatalf("proxy admin login with correct password: status=%d, want 429", adminCode)
+	}
+	t.Logf("proxy (shared peer %s): 8 attacker failures (rotating XFF) -> admin correct-password login status=%d", proxyPeer, adminCode)
+}
+
+// SEC-WEB-02: /login parses the whole urlencoded form (up to Go's 10 MiB
+// ParseForm cap) before the login limiter is consulted and without
+// MaxBytesReader; an already locked-out peer can still force a full 9 MiB
+// parse on every request.
+func TestSecProbeLoginParseBeforeLimiter(t *testing.T) {
+	pe := newProbeEnv(t)
+	peer := "10.0.0.9:5555"
+	for i := 0; i < 8; i++ {
+		if code := probeLogin(pe.h, peer, "", "admin", "wrong-password"); code != http.StatusUnauthorized {
+			t.Fatalf("prime limiter attempt %d: status=%d", i, code)
+		}
+	}
+
+	big := "pad=" + strings.Repeat("a", 9<<20) + "&username=admin&password=wrong"
+	cr := &countingReader{r: strings.NewReader(big)}
+	req := httptest.NewRequest(http.MethodPost, "http://otp.example.test/login", cr)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.ContentLength = int64(len(big))
+	req.RemoteAddr = peer
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	pe.h.ServeHTTP(rec, req)
+	elapsed := time.Since(start)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("locked peer big body: status=%d, want 429", rec.Code)
+	}
+	if cr.n != len(big) {
+		t.Fatalf("locked peer big body: handler read %d of %d bytes before 429", cr.n, len(big))
+	}
+	t.Logf("locked peer POST /login (%d byte body): status=%d, body bytes consumed=%d, elapsed=%s",
+		len(big), rec.Code, cr.n, elapsed)
+
+	// Oversized (>10 MiB) body is read up to Go's ParseForm cap and rejected
+	// with 400 before the limiter runs (no reservation consumed).
+	over := "pad=" + strings.Repeat("a", 11<<20)
+	cr2 := &countingReader{r: strings.NewReader(over)}
+	req2 := httptest.NewRequest(http.MethodPost, "http://otp.example.test/login", cr2)
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req2.ContentLength = int64(len(over))
+	freshPeer := "10.0.0.10:5555"
+	req2.RemoteAddr = freshPeer
+	rec2 := httptest.NewRecorder()
+	pe.h.ServeHTTP(rec2, req2)
+	t.Logf("fresh peer POST /login (%d byte body): status=%d, body bytes consumed=%d",
+		len(over), rec2.Code, cr2.n)
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("oversized body status=%d, want 400", rec2.Code)
+	}
+	if code := probeLogin(pe.h, freshPeer, "", "admin", "wrong-password"); code != http.StatusUnauthorized {
+		t.Fatalf("fresh peer after oversized body: status=%d, want 401 (limiter untouched)", code)
+	}
+	t.Logf("fresh peer after oversized body: first normal wrong login -> 401 (no limiter reservation consumed by 11 MiB body)")
+}
+
+// SEC-WEB-03: unauthenticated worker pairing and API auth lookups have no
+// rate limiting; all requests are processed with no 429.
+func TestSecProbePublicEndpointsNoRateLimit(t *testing.T) {
+	env := newTestEnv(t)
+	client := &http.Client{Timeout: 10 * time.Second}
+	start := time.Now()
+	pairStatus := map[int]int{}
+	for i := 0; i < 50; i++ {
+		req, _ := http.NewRequest(http.MethodPost, env.ts.URL+"/api/worker/pair", strings.NewReader(`{"code":"AAAA-AAAA"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i+1))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pairStatus[resp.StatusCode]++
+		resp.Body.Close()
+	}
+	t.Logf("50 invalid POST /api/worker/pair: status histogram=%v elapsed=%s", pairStatus, time.Since(start))
+	if pairStatus[http.StatusTooManyRequests] > 0 {
+		t.Fatalf("pair endpoint unexpectedly rate limited: %v", pairStatus)
+	}
+
+	apiStatus := map[int]int{}
+	start = time.Now()
+	for i := 0; i < 50; i++ {
+		req, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/v1/otp/requests/otp_probe", nil)
+		req.Header.Set("X-API-Key", fmt.Sprintf("wrong-key-%d", i))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiStatus[resp.StatusCode]++
+		resp.Body.Close()
+	}
+	t.Logf("50 invalid GET /v1/otp/requests/otp_probe: status histogram=%v elapsed=%s", apiStatus, time.Since(start))
+	if apiStatus[http.StatusTooManyRequests] > 0 {
+		t.Fatalf("API unexpectedly rate limited: %v", apiStatus)
+	}
+}
+
+// SEC-WEB-04: response headers on /login and directory listing at /static/.
+func TestSecProbeHeadersStaticHealth(t *testing.T) {
+	env := newTestEnv(t)
+	resp, err := http.Get(env.ts.URL + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("/login status=%d", resp.StatusCode)
+	}
+	for _, h := range []string{
+		"Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options",
+		"Referrer-Policy", "Permissions-Policy", "Cache-Control", "Strict-Transport-Security",
+	} {
+		v := resp.Header.Get(h)
+		if v == "" {
+			v = "<absent>"
+		}
+		t.Logf("GET /login header %s: %s", h, v)
+	}
+
+	resp2, err := http.Get(env.ts.URL + "/static/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listing, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	t.Logf("GET /static/ status=%d content-type=%q body-snippet=%q",
+		resp2.StatusCode, resp2.Header.Get("Content-Type"), snippet(string(listing)))
+
+	resp3, err := http.Get(env.ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb, _ := io.ReadAll(resp3.Body)
+	resp3.Body.Close()
+	var hv map[string]any
+	_ = json.Unmarshal(hb, &hv)
+	t.Logf("GET /healthz status=%d keys=%v cache-control=%q", resp3.StatusCode, mapKeys(hv), resp3.Header.Get("Cache-Control"))
+}
+
+func mapKeys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// Checked-clean: every admin POST route rejects a logged-in session without CSRF.
+func TestSecProbeAllAdminPostsRequireCSRF(t *testing.T) {
+	env := newTestEnv(t)
+	paths := []string{
+		"/logout",
+		"/apps",
+		"/apps/1",
+		"/apps/1/rotate-key",
+		"/apps/1/delete",
+		"/apps/1/templates",
+		"/templates/1",
+		"/templates/1/delete",
+		"/devices",
+		"/devices/1",
+		"/devices/1/pairing-code",
+		"/devices/1/pause",
+		"/devices/1/resume",
+		"/devices/1/revoke",
+		"/sims/1",
+		"/logs/otp_probe/delete",
+		"/settings",
+		"/settings/password",
+	}
+	for _, p := range paths {
+		req, _ := http.NewRequest(http.MethodPost, env.ts.URL+p, strings.NewReader(url.Values{"_csrf": {"wrong-token"}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, _ := env.do(req)
+		code := resp.StatusCode
+		if code != http.StatusForbidden {
+			t.Errorf("POST %s with bad CSRF: status=%d, want 403", p, code)
+		}
+	}
+	t.Logf("all %d admin POST routes returned 403 with a bad CSRF token", len(paths))
+}
+
+// Checked-clean: API request/verify/idempotency lookups are scoped to the app.
+func TestSecProbeAppScoping(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	appA, keyA, err := env.st.CreateApp(ctx, "App A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appB, keyB, err := env.st.CreateApp(ctx, "App B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idem := "scope-" + fmt.Sprint(time.Now().UnixNano())
+	reqID, _ := auditInsertRequest(t, env.st, appA.ID, "+5355550001", idem)
+
+	apiCall := func(method, path, key, body string) (int, string) {
+		r, _ := http.NewRequest(method, env.ts.URL+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-API-Key", key)
+		resp, out := env.do(r)
+		return resp.StatusCode, out
+	}
+
+	st, body := apiCall(http.MethodGet, "/v1/otp/requests/"+reqID, keyB, "")
+	t.Logf("app B GET app A request: status=%d body=%s", st, snippet(body))
+	if st != http.StatusNotFound {
+		t.Fatalf("cross-app status leak: status=%d body=%s", st, body)
+	}
+	st, body = apiCall(http.MethodPost, "/v1/otp/verify", keyB, fmt.Sprintf(`{"request_id":%q,"code":"000000"}`, reqID))
+	t.Logf("app B verify app A request: status=%d body=%s", st, snippet(body))
+	if st != http.StatusNotFound {
+		t.Fatalf("cross-app verify: status=%d body=%s", st, body)
+	}
+	st, body = apiCall(http.MethodGet, "/v1/otp/requests/"+reqID, keyA, "")
+	t.Logf("app A GET own request: status=%d body=%s", st, snippet(body))
+	if st != http.StatusOK {
+		t.Fatalf("own status: status=%d body=%s", st, body)
+	}
+	st, body = apiCall(http.MethodPost, "/v1/otp/verify", keyA, fmt.Sprintf(`{"request_id":%q,"code":"000000"}`, reqID))
+	t.Logf("app A verify own request wrong code: status=%d body=%s", st, snippet(body))
+	if st != http.StatusBadRequest {
+		t.Fatalf("own verify: status=%d body=%s", st, body)
+	}
+	if _, _, err := env.st.GetOTPByIdempotencyKey(ctx, appB.ID, idem); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-app idempotency lookup err=%v, want ErrNotFound", err)
+	}
+	t.Logf("app B idempotency lookup of app A key -> ErrNotFound (scoped)")
+}
+
+// Checked-clean: html/template contextual escaping of admin-controlled and
+// API-controlled strings (app name, log reference, login username reflection).
+func TestSecProbeXSSEscaping(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	appPayload := `<img src=x onerror=alert(1)>`
+	app, _, err := env.st.CreateApp(ctx, appPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, appsBody := env.get("/apps")
+	if strings.Contains(appsBody, appPayload) {
+		t.Fatalf("raw app payload reflected unescaped in /apps")
+	}
+	if !strings.Contains(appsBody, "&lt;img src=x onerror=alert(1)&gt;") {
+		t.Fatalf("expected escaped app payload in /apps body: %s", snippet(appsBody))
+	}
+
+	refPayload := `<script>alert(1)</script>`
+	otpID := otp.NewID("otp")
+	jobID := otp.NewID("job")
+	now := time.Now().UnixMilli()
+	req := &store.OTPRequest{
+		ID: otpID, AppID: app.ID, Phone: "+5355550002", Purpose: "login", Reference: refPayload,
+		IdempotencyKey: "xss-ref-1", RequestHash: "h-xss", CodeDigits: 6, CodeHash: "hash-xss",
+		MaxAttempts: 5, Status: "pending", ExpiresAt: now + 300000,
+	}
+	job := &store.SMSJob{ID: jobID, OTPRequestID: otpID, AppID: app.ID, Recipient: "+5355550002", Status: "queued"}
+	if err := env.st.InsertOTPAndJob(ctx, req, job); err != nil {
+		t.Fatal(err)
+	}
+	_, detail := env.get("/logs/" + otpID)
+	if strings.Contains(detail, refPayload) {
+		t.Fatalf("raw reference payload reflected unescaped in /logs/{id}")
+	}
+	if !strings.Contains(detail, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Fatalf("expected escaped reference payload in /logs/{id}: %s", snippet(detail))
+	}
+	t.Logf("app name and log reference payloads rendered escaped in /apps and /logs/{id}")
+
+	// Login form reflects the submitted username; verify it is escaped too.
+	form := url.Values{"username": {`<script>alert(2)</script>`}, "password": {"wrong"}}
+	resp, err := http.PostForm(env.ts.URL+"/login", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if bytes.Contains(lb, []byte("<script>alert(2)</script>")) {
+		t.Fatalf("raw username reflected unescaped on /login")
+	}
+	if !bytes.Contains(lb, []byte("&lt;script&gt;alert(2)&lt;/script&gt;")) {
+		t.Fatalf("expected escaped username on /login: %s", snippet(string(lb)))
+	}
+	t.Logf("login username reflection escaped (status=%d)", resp.StatusCode)
+}

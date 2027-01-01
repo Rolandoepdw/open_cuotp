@@ -1,0 +1,8 @@
+﻿GET https://opencuotp-production.up.railway.app/login (read-only) -> 200
+Strict-Transport-Security: <absent>
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'
+X-Frame-Options: DENY
+Referrer-Policy: same-origin
+Permissions-Policy: camera=(), microphone=(), geolocation=()
+Cache-Control: no-store
+Server: railway-hikari

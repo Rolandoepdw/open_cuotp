@@ -1,0 +1,15 @@
+﻿HEAD 476c5df843054024b07f065dd8dbce0f9fca5069
+STATUS_BEGIN
+?? docs/audits/2027-01-01/
+STATUS_END
+LOG:
+476c5df docs: record green CI run and DST test note
+2318357 test: use historical DST dates and fix Android SDK setup in CI
+f48e30c docs: record post-audit fixes, mobile QA evidence and redact personal numbers
+aea3140 ci: add Go and Android checks and explicit retention default
+876dd69 android: adaptive launcher icon, strict URL schemes and JVM unit tests (v1.0.4)
+92f8e18 fix: finish AUD-27/30 residuals, terminal log cleanup and mobile dashboard QA
+fc36fc7 docs: judge audit 2026-12-31 findings and record resolution/evidence
+f514316 web: show exact saldo rate in settings cost formula
+HEALTHZ 200 {"online_devices":2,"status":"ok","time":"2027-01-01T15:41:21Z"}
+

@@ -1,0 +1,202 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/otp"
+)
+
+func TestSecProbeAtRestAndRetention(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "probe.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, _, err := s.CreateApp(ctx, "Probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := s.Secret(ctx, "otp_secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("server_secret_len=%d", len(secret))
+
+	// Pending OTP: prove the DB is self-contained for decryption (secret + ciphertext + hash).
+	code := "654321"
+	otpID := otp.NewID("otp")
+	jobID := otp.NewID("job")
+	sealed, err := otp.SealCode(secret, otpID, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := otp.HashCode(secret, otpID, code)
+	now := time.Now()
+	req := &OTPRequest{ID: otpID, AppID: app.ID, Phone: "+535555000111", Purpose: "probe",
+		Reference: "pending-marker", IdempotencyKey: "probe-idem-1", RequestHash: "rh",
+		CodeDigits: 6, CodeHash: hash, CodeCiphertext: &sealed, MaxAttempts: 5, Status: "pending",
+		ExpiresAt: now.Add(5 * time.Minute).UnixMilli()}
+	job := &SMSJob{ID: jobID, OTPRequestID: otpID, AppID: app.ID, Recipient: req.Phone, Status: "queued"}
+	if err := s.InsertOTPAndJob(ctx, req, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Copy only the main DB file (simulating a volume backup/exfiltration) and reopen.
+	copyPath := filepath.Join(dir, "copied.db")
+	copyFile(t, dbPath, copyPath)
+	// Note: the copied DB may need wal/shm for the latest commit; if the pending row is missing,
+	// retry copying alongside wal files.
+	hasPending := false
+	var copySecret []byte
+	var copyOTP OTPRequest
+	func() {
+		cs, err := Open(copyPath)
+		if err != nil {
+			return
+		}
+		defer cs.Close()
+		csSecret, err := cs.Secret(ctx, "otp_secret")
+		if err != nil {
+			return
+		}
+		o, err := cs.GetOTPRequest(ctx, otpID)
+		if err != nil {
+			return
+		}
+		copySecret = csSecret
+		copyOTP = o
+		hasPending = true
+	}()
+	if !hasPending {
+		// Fall back to copying db+wal+shm as a live volume snapshot.
+		_ = os.Remove(copyPath)
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			if data, err := os.ReadFile(dbPath + suffix); err == nil {
+				_ = os.WriteFile(copyPath+suffix, data, 0o644)
+			}
+		}
+		cs, err := Open(copyPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cs.Close()
+		copySecret, err = cs.Secret(ctx, "otp_secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyOTP, err = cs.GetOTPRequest(ctx, otpID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasPending = true
+	}
+	plain, err := otp.OpenCode(copySecret, copyOTP.ID, *copyOTP.CodeCiphertext)
+	t.Logf("db_copy_has_pending_and_secret=%v", hasPending)
+	t.Logf("decrypt_from_db_copy_ok=%v", err == nil && plain == code)
+	t.Logf("hash_matches_from_db_copy=%v", otp.HashCode(copySecret, copyOTP.ID, code) == copyOTP.CodeHash)
+
+	// Retention physical-remnant probe on a fresh DB.
+	dir2 := t.TempDir()
+	db2 := filepath.Join(dir2, "ret.db")
+	s2, err := Open(db2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Default pragmas.
+	var secureDelete int
+	if err := s2.db.QueryRowContext(ctx, `PRAGMA secure_delete`).Scan(&secureDelete); err != nil {
+		t.Logf("pragma_secure_delete_err=%v", err)
+	}
+	var journalMode string
+	_ = s2.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode)
+	var autoCheckpoint int
+	_ = s2.db.QueryRowContext(ctx, `PRAGMA wal_autocheckpoint`).Scan(&autoCheckpoint)
+	t.Logf("pragma_secure_delete=%d journal_mode=%s wal_autocheckpoint=%d", secureDelete, journalMode, autoCheckpoint)
+
+	app2, _, err := s2.CreateApp(ctx, "ProbeRet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().AddDate(0, 0, -120)
+	s2.now = func() time.Time { return old }
+	marker := "RETENTION-PII-MARKER-9f3a"
+	phone := "+535555000222"
+	otpID2 := otp.NewID("otp")
+	jobID2 := otp.NewID("job")
+	req2 := &OTPRequest{ID: otpID2, AppID: app2.ID, Phone: phone, Purpose: "ret",
+		Reference: marker, IdempotencyKey: "ret-idem-1", RequestHash: "rh2",
+		CodeDigits: 6, CodeHash: "ch", CodeCiphertext: nil, MaxAttempts: 5, Status: "pending",
+		ExpiresAt: old.Add(5 * time.Minute).UnixMilli()}
+	job2 := &SMSJob{ID: jobID2, OTPRequestID: otpID2, AppID: app2.ID, Recipient: phone, Status: "queued"}
+	if err := s2.InsertOTPAndJob(ctx, req2, job2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.MarkJobFailedDispatch(ctx, jobID2, "no_device", old.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	s2.now = time.Now
+	cutoff := time.Now().AddDate(0, 0, -90).UnixMilli()
+	n, err := s2.PurgeOldOTPRequests(ctx, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("purged_rows=%d", n)
+	find := func(path string) bool {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		return bytes.Contains(b, []byte(marker)) || bytes.Contains(b, []byte(phone))
+	}
+	t.Logf("marker_in_main_after_purge_open=%v", find(db2))
+	t.Logf("marker_in_wal_after_purge_open=%v", find(db2+"-wal"))
+	_ = s2.Close()
+	entries, _ := os.ReadDir(dir2)
+	for _, e := range entries {
+		t.Logf("ret_dir_after_close file=%s size=%v marker=%v", e.Name(), fileSize(filepath.Join(dir2, e.Name())), find(filepath.Join(dir2, e.Name())))
+	}
+	// Raw sqlite PRAGMA after deletion for completeness.
+	rawDB, err := sql.Open("sqlite", db2)
+	if err == nil {
+		var cnt int
+		_ = rawDB.QueryRow(`SELECT COUNT(*) FROM otp_requests`).Scan(&cnt)
+		t.Logf("rows_after_purge=%d", cnt)
+		rawDB.Close()
+	}
+}
+
+func copyFile(t *testing.T, src, dst string) {
+	t.Helper()
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fileSize(path string) int64 {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return -1
+	}
+	return fi.Size()
+}

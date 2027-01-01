@@ -1,0 +1,7 @@
+﻿?   	github.com/Rolandoepdw/open_cuotp/cmd/opencuotp	[no test files]
+ok  	github.com/Rolandoepdw/open_cuotp/internal/config	0.037s
+ok  	github.com/Rolandoepdw/open_cuotp/internal/otp	0.030s
+ok  	github.com/Rolandoepdw/open_cuotp/internal/pool	1.311s
+ok  	github.com/Rolandoepdw/open_cuotp/internal/service	0.438s
+ok  	github.com/Rolandoepdw/open_cuotp/internal/store	0.571s
+ok  	github.com/Rolandoepdw/open_cuotp/web	2.401s

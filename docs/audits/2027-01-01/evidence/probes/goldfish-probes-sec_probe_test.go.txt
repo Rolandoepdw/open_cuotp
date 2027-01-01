@@ -1,0 +1,1562 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Rolandoepdw/open_cuotp/internal/config"
+	"github.com/Rolandoepdw/open_cuotp/internal/otp"
+	"github.com/Rolandoepdw/open_cuotp/internal/service"
+	"github.com/Rolandoepdw/open_cuotp/internal/store"
+	"github.com/gorilla/websocket"
+)
+
+func probeNoRedirect() *http.Client {
+	return &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func probeCookieHeader(t *testing.T, env *testEnv) string {
+	t.Helper()
+	u, err := url.Parse(env.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts []string
+	for _, c := range env.client.Jar.Cookies(u) {
+		parts = append(parts, c.Name+"="+c.Value)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func probePairDevice(t *testing.T, env *testEnv, name string) (store.Device, string) {
+	t.Helper()
+	ctx := context.Background()
+	dev, err := env.st.CreateDevice(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatted, _, hash := otp.GeneratePairingCode()
+	if err := env.st.SetPairingCode(ctx, dev.ID, hash, time.Now().Add(15*time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	token, tokenHash := otp.GenerateDeviceToken()
+	updated, err := env.st.CompletePairing(ctx, formatted, tokenHash, "ProbeModel", "14", "1.0.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return updated, token
+}
+
+func probeInsertPendingOTP(t *testing.T, env *testEnv, appID int64, phone, purpose, idem, code string, maxAttempts int) (string, string) {
+	t.Helper()
+	secret, err := env.st.Secret(context.Background(), "otp_secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := otp.NewID("otp")
+	jobID := otp.NewID("job")
+	now := time.Now().UnixMilli()
+	sum := sha256.Sum256([]byte(phone + "|" + purpose))
+	req := &store.OTPRequest{
+		ID: id, AppID: appID, Phone: phone, Purpose: purpose, IdempotencyKey: idem,
+		RequestHash: hex.EncodeToString(sum[:]), CodeDigits: len(code),
+		CodeHash: otp.HashCode(secret, id, code), MaxAttempts: maxAttempts,
+		Status: "pending", ExpiresAt: now + 300_000,
+	}
+	job := &store.SMSJob{ID: jobID, OTPRequestID: id, AppID: appID, Recipient: phone, Status: "queued"}
+	if err := env.st.InsertOTPAndJob(context.Background(), req, job); err != nil {
+		t.Fatal(err)
+	}
+	return id, jobID
+}
+
+// --- SEC-PROBE-01: unauthenticated login form parsing (body memory/CPU) ---
+
+func TestSecProbeLoginBodyAllocEvenWhenLocked(t *testing.T) {
+	env := newTestEnv(t)
+	nr := probeNoRedirect()
+	base, _ := url.Parse(env.ts.URL)
+
+	// Trip the login limiter for 127.0.0.1 with 8 small failed attempts.
+	for i := 0; i < 8; i++ {
+		form := url.Values{"username": {"admin"}, "password": {"wrong"}}
+		req, _ := http.NewRequest("POST", env.ts.URL+"/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.URL = base.ResolveReference(req.URL)
+		resp, err := nr.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("setup attempt %d status=%d", i, resp.StatusCode)
+		}
+	}
+	// Confirm lockout: correct credentials now get 429.
+	form := url.Values{"username": {"admin"}, "password": {env.pw}}
+	req, _ := http.NewRequest("POST", env.ts.URL+"/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := nr.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	t.Logf("locked login with correct password: status=%d", resp.StatusCode)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", resp.StatusCode)
+	}
+
+	// Direct handler: big urlencoded body is fully read/parsed BEFORE limiter check.
+	h := env.ts.Config.Handler
+	for _, payloadSize := range []int{2 << 20, 8 << 20} { // 2MB and 8MB (under net/http 10MB ParseForm cap)
+		body := "username=admin&password=x&pad=" + strings.Repeat("x", payloadSize)
+		req := httptest.NewRequest("POST", "/login", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.RemoteAddr = "127.0.0.1:33333"
+		rec := httptest.NewRecorder()
+		runtime.GC()
+		var m1, m2 runtime.MemStats
+		runtime.ReadMemStats(&m1)
+		start := time.Now()
+		h.ServeHTTP(rec, req)
+		dur := time.Since(start)
+		runtime.ReadMemStats(&m2)
+		delta := m2.TotalAlloc - m1.TotalAlloc
+		t.Logf("POST /login body=%dB locked status=%d dur=%s totalAllocDelta=%.1fMB ratio=%.1fx",
+			len(body), rec.Code, dur, float64(delta)/(1<<20), float64(delta)/float64(len(body)))
+		if rec.Code != http.StatusTooManyRequests && rec.Code != http.StatusBadRequest {
+			t.Fatalf("unexpected status %d", rec.Code)
+		}
+	}
+
+	// Compare: API endpoint with 2MB body is capped by MaxBytesReader(64KB).
+	big := strings.Repeat(" ", 2<<20) + `{"phone":"+5355550101","purpose":"login"}`
+	reqAPI := httptest.NewRequest("POST", "/v1/otp/send", strings.NewReader(big))
+	reqAPI.Header.Set("Content-Type", "application/json")
+	reqAPI.Header.Set("X-API-Key", "bogus")
+	recAPI := httptest.NewRecorder()
+	runtime.GC()
+	var m1, m2 runtime.MemStats
+	runtime.ReadMemStats(&m1)
+	start := time.Now()
+	h.ServeHTTP(recAPI, reqAPI)
+	dur := time.Since(start)
+	runtime.ReadMemStats(&m2)
+	t.Logf("POST /v1/otp/send body=%dB status=%d dur=%s totalAllocDelta=%.1fMB",
+		len(big), recAPI.Code, dur, float64(m2.TotalAlloc-m1.TotalAlloc)/(1<<20))
+}
+
+// --- SEC-PROBE-02: password-change endpoint has no attempt throttling ---
+
+func TestSecProbePasswordChangeUnthrottled(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	nr := probeNoRedirect()
+
+	// Lock /login for 127.0.0.1 first.
+	for i := 0; i < 8; i++ {
+		form := url.Values{"username": {"admin"}, "password": {"wrong"}}
+		req, _ := http.NewRequest("POST", env.ts.URL+"/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := nr.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	form := url.Values{"username": {"admin"}, "password": {env.pw}}
+	req, _ := http.NewRequest("POST", env.ts.URL+"/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := nr.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected login lockout, got %d", resp.StatusCode)
+	}
+
+	// With an existing session, password change endpoint accepts unlimited bcrypt checks.
+	const n = 12
+	start := time.Now()
+	for i := 0; i < n; i++ {
+		vals := url.Values{
+			"current_password": {fmt.Sprintf("wrong-%02d", i)},
+			"new_password":     {"NewPass12345!"},
+			"confirm_password": {"NewPass12345!"},
+		}
+		code, body, finalURL := env.postForm("/settings/password", vals, true)
+		if code != http.StatusOK {
+			t.Fatalf("attempt %d status=%d url=%s", i, code, finalURL)
+		}
+		if strings.Contains(body, "Demasiados") || strings.Contains(finalURL, "429") {
+			t.Fatalf("attempt %d unexpectedly throttled: %s", i, finalURL)
+		}
+		if !strings.Contains(body, "La contraseña actual no es correcta.") {
+			t.Fatalf("attempt %d missing password error, url=%s body=%s", i, finalURL, snippet(body))
+		}
+	}
+	t.Logf("%d wrong-current-password attempts via /settings/password all processed while /login locked in %s (avg %s/attempt)",
+		n, time.Since(start), time.Since(start)/n)
+	if _, err := env.st.AuthenticateAdmin(ctx, "admin", env.pw); err != nil {
+		t.Fatalf("original password no longer valid: %v", err)
+	}
+	if _, err := env.st.AuthenticateAdmin(ctx, "admin", "NewPass12345!"); err == nil {
+		t.Fatal("password unexpectedly changed")
+	}
+}
+
+// --- SEC-PROBE-03: RemoteAddr-only limiter locks shared proxy IP ---
+
+func TestSecProbeLoginLimiterIgnoresXFFAndLocksSharedProxy(t *testing.T) {
+	env := newTestEnv(t)
+	h := env.ts.Config.Handler
+	post := func(remote, xff, user, pass string) *httptest.ResponseRecorder {
+		form := url.Values{"username": {user}, "password": {pass}}
+		req := httptest.NewRequest("POST", "/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.RemoteAddr = remote
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	// Attacker behind same proxy peer IP, rotating X-Forwarded-For each time.
+	for i := 0; i < 8; i++ {
+		rec := post("10.20.30.40:51000", fmt.Sprintf("198.51.100.%d", i+1), "admin", "wrong")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status=%d", i, rec.Code)
+		}
+	}
+	// Legitimate admin (same proxy peer, different XFF, different source port) is blocked.
+	rec := post("10.20.30.40:61000", "203.0.113.55", "admin", env.pw)
+	t.Logf("correct password from same proxy RemoteAddr with new XFF -> status=%d", rec.Code)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 shared-proxy lockout, got %d", rec.Code)
+	}
+	// Different TCP peer succeeds.
+	recOther := post("10.20.30.41:51000", "198.51.100.99", "admin", env.pw)
+	t.Logf("correct password from different RemoteAddr -> status=%d set-cookie=%v", recOther.Code, recOther.Header().Values("Set-Cookie") != nil)
+	if recOther.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 from other peer, got %d", recOther.Code)
+	}
+	// Even the attacker's own earlier XFF cannot log in while locked (no XFF bypass).
+	recBypass := post("10.20.30.40:52000", "198.51.100.1", "admin", env.pw)
+	if recBypass.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", recBypass.Code)
+	}
+}
+
+// --- SEC-PROBE-04: pairing endpoint has no rate limit and serializes on SQLite ---
+
+func TestSecProbePairingNoRateLimitAndDBContention(t *testing.T) {
+	env := newTestEnv(t)
+	tr := &http.Transport{MaxIdleConns: 256, MaxIdleConnsPerHost: 128, MaxConnsPerHost: 128}
+	client := &http.Client{Transport: tr, Timeout: 15 * time.Second}
+	cookie := probeCookieHeader(t, env)
+
+	postPair := func() (int, string, error) {
+		req, _ := http.NewRequest("POST", env.ts.URL+"/api/worker/pair", strings.NewReader(`{"code":"AAAA-AAAA","model":"m","android_version":"14","app_version":"1.0.4"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, string(b), nil
+	}
+
+	// 40 sequential invalid attempts: verify no rate limit exists.
+	statuses := map[int]int{}
+	for i := 0; i < 40; i++ {
+		st, _, err := postPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		statuses[st]++
+	}
+	t.Logf("40 sequential invalid pairing attempts statuses=%v", statuses)
+	if statuses[http.StatusBadRequest] != 40 {
+		t.Fatalf("unexpected status distribution: %v", statuses)
+	}
+
+	getApps := func() time.Duration {
+		req, _ := http.NewRequest("GET", env.ts.URL+"/apps", nil)
+		req.Header.Set("Cookie", cookie)
+		start := time.Now()
+		resp, err := client.Do(req)
+		lat := time.Since(start)
+		if err != nil {
+			t.Fatalf("GET /apps: %v", err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /apps status=%d", resp.StatusCode)
+		}
+		return lat
+	}
+	percentiles := func(xs []time.Duration) (p50, p95, max time.Duration) {
+		sort.Slice(xs, func(i, j int) bool { return xs[i] < xs[j] })
+		p50 = xs[len(xs)/2]
+		p95 = xs[(len(xs)*95)/100]
+		max = xs[len(xs)-1]
+		return
+	}
+	var baseline []time.Duration
+	for i := 0; i < 30; i++ {
+		baseline = append(baseline, getApps())
+	}
+	b50, b95, bmax := percentiles(baseline)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var total, ok400, other atomic.Int64
+	var firstErr atomic.Value
+	for g := 0; g < 24; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				st, _, err := postPair()
+				if err != nil {
+					firstErr.CompareAndSwap(nil, err.Error())
+					return
+				}
+				total.Add(1)
+				if st == http.StatusBadRequest {
+					ok400.Add(1)
+				} else {
+					other.Add(1)
+				}
+			}
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	var during []time.Duration
+	for i := 0; i < 25; i++ {
+		during = append(during, getApps())
+	}
+	close(stop)
+	wg.Wait()
+	d50, d95, dmax := percentiles(during)
+	t.Logf("pair flood: total=%d status400=%d other=%d err=%v", total.Load(), ok400.Load(), other.Load(), firstErr.Load())
+	t.Logf("GET /apps latency baseline p50=%s p95=%s max=%s; during pair flood p50=%s p95=%s max=%s",
+		b50, b95, bmax, d50, d95, dmax)
+}
+
+// --- SEC-PROBE-05: PRG one-time reveal binding, rotation, pairing concurrency ---
+
+func TestSecProbePRGRevealBindingAndPairingConcurrency(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// Use a cookie-jar preserving no-redirect client to capture PRG Location.
+	u, _ := url.Parse(env.ts.URL)
+	jar, _ := cookiejar.New(nil)
+	for _, c := range env.client.Jar.Cookies(u) {
+		jar.SetCookies(u, []*http.Cookie{c})
+	}
+	nr := &http.Client{Jar: jar, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	postPRG := func(path string, vals url.Values) (*http.Response, string) {
+		vals.Set("_csrf", env.csrf)
+		req, _ := http.NewRequest("POST", env.ts.URL+path, strings.NewReader(vals.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := nr.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, string(b)
+	}
+	// Create app 1 and app 2.
+	resp1, _ := postPRG("/apps", url.Values{"name": {"Reveal One"}})
+	loc1 := resp1.Header.Get("Location")
+	if resp1.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc1, "/apps/") || !strings.Contains(loc1, "reveal=rv_") {
+		t.Fatalf("app1 create status=%d location=%q", resp1.StatusCode, loc1)
+	}
+	resp2, _ := postPRG("/apps", url.Values{"name": {"Reveal Two"}})
+	loc2 := resp2.Header.Get("Location")
+	parseTarget := func(loc string) (string, string) {
+		pu, err := url.Parse(loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pu.Path, pu.Query().Get("reveal")
+	}
+	path1, tok1 := parseTarget(loc1)
+	path2, _ := parseTarget(loc2)
+	// Wrong target with admin's valid token: must not reveal, must not consume.
+	wrongReq, _ := http.NewRequest("GET", env.ts.URL+path2+"?reveal="+tok1, nil)
+	wrongResp, err := nr.Do(wrongReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongBody, _ := io.ReadAll(wrongResp.Body)
+	wrongResp.Body.Close()
+	if strings.Contains(string(wrongBody), "ocp_live_") || strings.Contains(string(wrongBody), "api-key-value") {
+		t.Fatalf("token for app1 revealed content on app2: %s", snippet(string(wrongBody)))
+	}
+	// Correct target consumes and shows the key once.
+	goodReq, _ := http.NewRequest("GET", env.ts.URL+path1+"?reveal="+tok1, nil)
+	goodResp, err := nr.Do(goodReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodBody, _ := io.ReadAll(goodResp.Body)
+	goodResp.Body.Close()
+	apiKey := mustMatch(t, `id="api-key-value"[^>]*>([^<]+)<`, string(goodBody))
+	// Second GET with same token must not show it.
+	againReq, _ := http.NewRequest("GET", env.ts.URL+path1+"?reveal="+tok1, nil)
+	againResp, err := nr.Do(againReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	againBody, _ := io.ReadAll(againResp.Body)
+	againResp.Body.Close()
+	if strings.Contains(string(againBody), apiKey) || strings.Contains(string(againBody), "api-key-value") {
+		t.Fatal("revealed API key again on second GET")
+	}
+	t.Logf("reveal token binding+single-use OK (token prefix=%s len=%d keyHint=ocp_live_***)", tok1[:3], len(tok1))
+
+	// revealStore unit: admin/kind/target binding, expiry cleanup.
+	rs := &revealStore{items: map[string]revealItem{}}
+	tok := rs.put(7, "api_key", 3, "s3cr3t", time.Now().Add(time.Minute))
+	for _, c := range []struct {
+		admin, target int64
+		kind          string
+	}{{8, 3, "api_key"}, {7, 3, "pairing"}, {7, 4, "api_key"}} {
+		if _, ok := rs.take(tok, c.admin, c.kind, c.target); ok {
+			t.Fatalf("take succeeded with wrong binding %+v", c)
+		}
+	}
+	if v, ok := rs.take(tok, 7, "api_key", 3); !ok || v != "s3cr3t" {
+		t.Fatalf("valid take failed: %q %v", v, ok)
+	}
+	if _, ok := rs.take(tok, 7, "api_key", 3); ok {
+		t.Fatal("token reusable")
+	}
+	expired := rs.put(7, "api_key", 3, "old", time.Now().Add(-time.Minute))
+	if _, ok := rs.take(expired, 7, "api_key", 3); ok {
+		t.Fatal("expired token accepted")
+	}
+	_ = rs.put(7, "api_key", 3, "new", time.Now().Add(time.Minute))
+	if len(rs.items) != 1 {
+		t.Fatalf("expired reveal items not pruned: %d", len(rs.items))
+	}
+
+	// Pairing flow: create device via PRG, simultaneous redemption of one code.
+	respDev, _ := postPRG("/devices", url.Values{"name": {"Probe Phone"}})
+	locDev := respDev.Header.Get("Location")
+	if respDev.StatusCode != http.StatusSeeOther || !strings.HasPrefix(locDev, "/devices/") {
+		t.Fatalf("device create status=%d loc=%q", respDev.StatusCode, locDev)
+	}
+	devIDStr := regexp.MustCompile(`/devices/(\d+)`).FindStringSubmatch(locDev)[1]
+	pairPage, err := nr.Get(env.ts.URL + locDev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairBody, _ := io.ReadAll(pairPage.Body)
+	pairPage.Body.Close()
+	code := mustMatch(t, `id="pair-code-value"[^>]*>([^<]+)<`, string(pairBody))
+	// Refresh without reveal must not show code.
+	reload, _ := nr.Get(env.ts.URL + "/devices/" + devIDStr)
+	reloadBody, _ := io.ReadAll(reload.Body)
+	reload.Body.Close()
+	if strings.Contains(string(reloadBody), code) {
+		t.Fatal("pairing code shown on reload without reveal")
+	}
+	// Partial must not contain pairing code.
+	part, _ := nr.Get(env.ts.URL + "/partials/devices/" + devIDStr + "/pairing")
+	partBody, _ := io.ReadAll(part.Body)
+	part.Body.Close()
+	if strings.Contains(string(partBody), code) || strings.Contains(string(partBody), "data:image/png;base64") {
+		t.Fatal("pairing partial leaked pairing code/QR")
+	}
+
+	pairOnce := func(c string) (int, map[string]any) {
+		raw := fmt.Sprintf(`{"code":%q,"model":"Probe","android_version":"14","app_version":"1.0.4"}`, c)
+		resp, err := probeNoRedirect().Post(env.ts.URL+"/api/worker/pair", "application/json", strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		return resp.StatusCode, m
+	}
+	var wg sync.WaitGroup
+	results := make([]int, 2)
+	bodies := make([]map[string]any, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], bodies[i] = pairOnce(code)
+		}(i)
+	}
+	wg.Wait()
+	okCount := 0
+	for _, st := range results {
+		if st == http.StatusOK {
+			okCount++
+		}
+	}
+	t.Logf("concurrent same-code pairing statuses=%v", results)
+	if okCount != 1 {
+		t.Fatalf("pairing code not single-use under concurrency: %v", results)
+	}
+	token1 := ""
+	for i, st := range results {
+		if st == http.StatusOK {
+			token1 = bodies[i]["device_token"].(string)
+		}
+	}
+	if st, _ := pairOnce(code); st != http.StatusBadRequest {
+		t.Fatalf("reuse of consumed code status=%d", st)
+	}
+
+	// Regenerate code, pair with lowercase/whitespace variant, old token dies.
+	respRe, _ := postPRG("/devices/"+devIDStr+"/pairing-code", url.Values{})
+	locRe := respRe.Header.Get("Location")
+	if respRe.StatusCode != http.StatusSeeOther || !strings.Contains(locRe, "reveal=") {
+		t.Fatalf("pairing-code regenerate status=%d loc=%q", respRe.StatusCode, locRe)
+	}
+	pageRe, _ := nr.Get(env.ts.URL + locRe)
+	pageReBody, _ := io.ReadAll(pageRe.Body)
+	pageRe.Body.Close()
+	code2 := mustMatch(t, `id="pair-code-value"[^>]*>([^<]+)<`, string(pageReBody))
+	messy := "  " + strings.ToLower(code2[:4]) + " - " + strings.ToLower(code2[4:]) + "  "
+	st2, body2 := pairOnce(messy)
+	if st2 != http.StatusOK {
+		t.Fatalf("normalized pairing failed status=%d body=%v", st2, body2)
+	}
+	if _, err := env.st.DeviceByTokenHash(ctx, otp.HashToken(token1)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("old token still valid after re-pair: %v", err)
+	}
+	token2 := body2["device_token"].(string)
+
+	// Expired code rejected.
+	respEx, _ := postPRG("/devices/"+devIDStr+"/pairing-code", url.Values{})
+	locEx := respEx.Header.Get("Location")
+	pageEx, _ := nr.Get(env.ts.URL + locEx)
+	pageExBody, _ := io.ReadAll(pageEx.Body)
+	pageEx.Body.Close()
+	code3 := mustMatch(t, `id="pair-code-value"[^>]*>([^<]+)<`, string(pageExBody))
+	devID64 := int64(0)
+	fmt.Sscanf(devIDStr, "%d", &devID64)
+	if err := env.st.SetPairingCode(ctx, devID64, otp.HashPairingCode(code3), time.Now().Add(-time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := pairOnce(code3); st != http.StatusBadRequest {
+		t.Fatalf("expired pairing code status=%d", st)
+	}
+	_ = token2
+}
+
+// --- SEC-PROBE-06: CSRF on every admin POST route ---
+
+func TestSecProbeCSRFAllAdminPostRoutes(t *testing.T) {
+	env := newTestEnv(t)
+	h := env.ts.Config.Handler
+	cookie := probeCookieHeader(t, env)
+	routes := []string{
+		"/logout", "/apps", "/apps/1", "/apps/1/rotate-key", "/apps/1/delete",
+		"/apps/1/templates", "/templates/1", "/templates/1/delete",
+		"/devices", "/devices/1", "/devices/1/pairing-code", "/devices/1/pause",
+		"/devices/1/resume", "/devices/1/revoke", "/sims/1", "/logs/otp_x/delete",
+		"/settings", "/settings/password",
+	}
+	do := func(path, body, ctype, cookieHdr, htmx string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		if ctype != "" {
+			req.Header.Set("Content-Type", ctype)
+		}
+		if cookieHdr != "" {
+			req.Header.Set("Cookie", cookieHdr)
+		}
+		if htmx != "" {
+			req.Header.Set("HX-Request", htmx)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, path := range routes {
+		body := "name=x&phone_number=%2B5355550101&daily_limit=5&min_interval_seconds=2&max_inflight=1"
+		// Authenticated, no CSRF -> 403.
+		rec := do(path, body, "application/x-www-form-urlencoded", cookie, "")
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s auth no-csrf status=%d want 403", path, rec.Code)
+		}
+		// Authenticated, wrong CSRF -> 403.
+		rec = do(path, body+"&_csrf=wrong", "application/x-www-form-urlencoded", cookie, "")
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s auth wrong-csrf status=%d want 403", path, rec.Code)
+		}
+		// Unauthenticated non-HTMX -> 303 /login.
+		rec = do(path, body, "application/x-www-form-urlencoded", "", "")
+		if rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/login") {
+			t.Fatalf("%s anon status=%d loc=%q", path, rec.Code, rec.Header().Get("Location"))
+		}
+		// Unauthenticated HTMX -> 401 + HX-Redirect.
+		rec = do(path, body, "application/x-www-form-urlencoded", "", "true")
+		if rec.Code != http.StatusUnauthorized || rec.Header().Get("HX-Redirect") != "/login" {
+			t.Fatalf("%s anon htmx status=%d hx=%q", path, rec.Code, rec.Header().Get("HX-Redirect"))
+		}
+	}
+	// CSRF in query string only must not count.
+	rec := do("/apps?_csrf="+url.QueryEscape(env.csrf), "name=q", "application/x-www-form-urlencoded", cookie, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("query csrf status=%d want 403", rec.Code)
+	}
+	// Valid CSRF in multipart body only (ParseForm ignores multipart) -> 403.
+	var mb bytes.Buffer
+	mw := multipart.NewWriter(&mb)
+	mw.WriteField("_csrf", env.csrf)
+	mw.WriteField("name", "multipart-app")
+	mw.Close()
+	rec = do("/apps", mb.String(), mw.FormDataContentType(), cookie, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("multipart-only csrf status=%d want 403", rec.Code)
+	}
+	// Correct header token is accepted (reaches handler -> not 403).
+	req := httptest.NewRequest("POST", "/devices/999/pause", strings.NewReader(""))
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("X-CSRF-Token", env.csrf)
+	recHdr := httptest.NewRecorder()
+	h.ServeHTTP(recHdr, req)
+	t.Logf("header CSRF accepted: /devices/999/pause status=%d loc=%q", recHdr.Code, recHdr.Header().Get("Location"))
+	if recHdr.Code == http.StatusForbidden || recHdr.Code == http.StatusUnauthorized {
+		t.Fatalf("valid header CSRF rejected: %d", recHdr.Code)
+	}
+	// State unchanged by all rejected attempts.
+	apps, _ := env.st.ListApps(context.Background())
+	devs, _ := env.st.ListDevices(context.Background())
+	if len(apps) != 0 || len(devs) != 0 {
+		t.Fatalf("rejected CSRF mutated state: apps=%d devices=%d", len(apps), len(devs))
+	}
+	t.Logf("all %d admin POST routes rejected missing/wrong CSRF (403); anon 303/HTMX 401 OK", len(routes))
+}
+
+// --- SEC-PROBE-07: API app scoping / IDOR + verify brute force ---
+
+func probeAPICall(t *testing.T, baseURL, method, path, apiKey, idem, body string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(method, baseURL+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if apiKey != "" {
+		req.Header.Set("X-API-Key", apiKey)
+	}
+	if idem != "" {
+		req.Header.Set("Idempotency-Key", idem)
+	}
+	resp, err := probeNoRedirect().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode, string(b)
+}
+
+func TestSecProbeAPIIDORAndIdempotencyScoping(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	appA, keyA, err := env.st.CreateApp(ctx, "App A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appB, keyB, err := env.st.CreateApp(ctx, "App B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.CreateTemplate(ctx, appB.ID, "login", "login", "B code {code}"); err != nil {
+		t.Fatal(err)
+	}
+	idA, _ := probeInsertPendingOTP(t, env, appA.ID, "+5355550101", "login", "shared-key", "123456", 5)
+
+	// B cannot verify A's request.
+	st, body := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/verify", keyB, "", fmt.Sprintf(`{"request_id":%q,"code":"123456"}`, idA))
+	t.Logf("B verify A's request: status=%d body=%s", st, body)
+	if st != http.StatusNotFound || !strings.Contains(body, "request_not_found") {
+		t.Fatalf("IDOR verify status=%d body=%s", st, body)
+	}
+	if o, err := env.st.GetOTPRequestForApp(ctx, idA, appA.ID); err != nil || o.Status != "pending" {
+		t.Fatalf("A request changed after B verify: %+v err=%v", o, err)
+	}
+	// B status of A's request vs nonexistent request must be indistinguishable.
+	stA, bodyA := probeAPICall(t, env.ts.URL, "GET", "/v1/otp/requests/"+idA, keyB, "", "")
+	stN, bodyN := probeAPICall(t, env.ts.URL, "GET", "/v1/otp/requests/otp_doesnotexist", keyB, "", "")
+	t.Logf("B status A id status=%d body=%s; nonexistent status=%d body=%s", stA, bodyA, stN, bodyN)
+	if stA != http.StatusNotFound || stN != http.StatusNotFound || bodyA != bodyN {
+		t.Fatalf("existence oracle or IDOR: %d %q vs %d %q", stA, bodyA, stN, bodyN)
+	}
+	// Same Idempotency-Key on B must not replay/collide with A's key.
+	stSend, bodySend := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/send", keyB, "shared-key", `{"phone":"+5355550101","purpose":"login"}`)
+	t.Logf("B send with same Idempotency-Key: status=%d body=%s", stSend, bodySend)
+	if stSend == http.StatusConflict || strings.Contains(bodySend, idA) {
+		t.Fatalf("cross-app idempotency leak: %d %s", stSend, bodySend)
+	}
+	reqB, _, err := env.st.GetOTPByIdempotencyKey(ctx, appB.ID, "shared-key")
+	if err != nil || reqB.ID == idA {
+		t.Fatalf("B key not isolated: req=%+v err=%v", reqB, err)
+	}
+	// A can still verify its own request with the right code.
+	stAok, bodyAok := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/verify", keyA, "", fmt.Sprintf(`{"request_id":%q,"code":"123456"}`, idA))
+	t.Logf("A verify own request status=%d body=%s", stAok, bodyAok)
+	if stAok != http.StatusOK || !strings.Contains(bodyAok, `"verified":true`) {
+		t.Fatalf("A verify failed: %d %s", stAok, bodyAok)
+	}
+	// B still sees 404 after A's success.
+	stAfter, bodyAfter := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/verify", keyB, "", fmt.Sprintf(`{"request_id":%q,"code":"123456"}`, idA))
+	if stAfter != http.StatusNotFound {
+		t.Fatalf("B verify after A verified status=%d body=%s", stAfter, bodyAfter)
+	}
+	// Observation: already-verified request returns verified for a wrong code.
+	stWrong, bodyWrong := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/verify", keyA, "", fmt.Sprintf(`{"request_id":%q,"code":"000000"}`, idA))
+	t.Logf("A verify already-verified with wrong code: status=%d body=%s", stWrong, bodyWrong)
+	// Key rotation invalidates old key.
+	newApp, newKey, err := env.st.RotateAppKey(ctx, appA.ID)
+	if err != nil || newApp.ID != appA.ID {
+		t.Fatal(err)
+	}
+	stOld, _ := probeAPICall(t, env.ts.URL, "GET", "/v1/otp/requests/"+idA, keyA, "", "")
+	stNew, _ := probeAPICall(t, env.ts.URL, "GET", "/v1/otp/requests/"+idA, newKey, "", "")
+	t.Logf("after rotate: old key status=%d new key status=%d", stOld, stNew)
+	if stOld != http.StatusUnauthorized || stNew != http.StatusOK {
+		t.Fatalf("rotate semantics old=%d new=%d", stOld, stNew)
+	}
+}
+
+func TestSecProbeVerifyBruteForceLimit(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, key, err := env.st.CreateApp(ctx, "App V")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := probeInsertPendingOTP(t, env, app.ID, "+5355550102", "login", "k-verify-1", "111111", 5)
+	var codes []int
+	var bodies []string
+	for i := 0; i < 7; i++ {
+		st, body := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/verify", key, "", fmt.Sprintf(`{"request_id":%q,"code":"000000"}`, id))
+		codes = append(codes, st)
+		bodies = append(bodies, body)
+	}
+	t.Logf("sequential wrong verifies statuses=%v", codes)
+	for i, b := range bodies {
+		t.Logf("  attempt %d body=%s", i+1, strings.TrimSpace(b))
+	}
+	o, _ := env.st.GetOTPRequestForApp(ctx, id, app.ID)
+	if o.Status != "locked" || o.Attempts != 5 || o.CodeCiphertext != nil {
+		t.Fatalf("after 7 wrong: status=%s attempts=%d cipher=%v", o.Status, o.Attempts, o.CodeCiphertext)
+	}
+	st, body := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/verify", key, "", fmt.Sprintf(`{"request_id":%q,"code":"111111"}`, id))
+	t.Logf("correct code after lock: status=%d body=%s", st, body)
+	if st != http.StatusTooManyRequests {
+		t.Fatalf("correct code accepted after lock: %d", st)
+	}
+
+	// Concurrent wrong attempts cannot exceed max attempts.
+	id2, _ := probeInsertPendingOTP(t, env, app.ID, "+5355550102", "login", "k-verify-2", "222222", 5)
+	var wg sync.WaitGroup
+	var okCount, status429, status400, other atomic.Int64
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, _ := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/verify", key, "", fmt.Sprintf(`{"request_id":%q,"code":"000000"}`, id2))
+			switch st {
+			case http.StatusOK:
+				okCount.Add(1)
+			case http.StatusTooManyRequests:
+				status429.Add(1)
+			case http.StatusBadRequest:
+				status400.Add(1)
+			default:
+				other.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	o2, _ := env.st.GetOTPRequestForApp(ctx, id2, app.ID)
+	t.Logf("20 concurrent wrong verifies: ok=%d 400=%d 429=%d other=%d dbStatus=%s dbAttempts=%d",
+		okCount.Load(), status400.Load(), status429.Load(), other.Load(), o2.Status, o2.Attempts)
+	if okCount.Load() != 0 || o2.Attempts != 5 || o2.Status != "locked" {
+		t.Fatalf("verify attempt cap bypass: ok=%d attempts=%d status=%s", okCount.Load(), o2.Attempts, o2.Status)
+	}
+}
+
+// --- SEC-PROBE-08: API body/input handling and auth errors ---
+
+func TestSecProbeAPIBodyLimitsAndAuth(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, key, err := env.st.CreateApp(ctx, "Body App")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, body := probeAPICall(t, env.ts.URL, "POST", "/v1/otp/send", "", "k1", `{"phone":"+5355550101","purpose":"login"}`)
+	t.Logf("missing key: %d %s", st, strings.TrimSpace(body))
+	if st != 401 || !strings.Contains(body, "missing_api_key") {
+		t.Fatal("missing key handling")
+	}
+	st, body = probeAPICall(t, env.ts.URL, "POST", "/v1/otp/send", "wrong-key", "k1", `{"phone":"+5355550101","purpose":"login"}`)
+	t.Logf("bad key: %d %s", st, strings.TrimSpace(body))
+	if st != 401 || !strings.Contains(body, "invalid_api_key") {
+		t.Fatal("bad key handling")
+	}
+	// Inactive app.
+	app.IsActive = false
+	if _, err := env.st.UpdateApp(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	st, body = probeAPICall(t, env.ts.URL, "POST", "/v1/otp/send", key, "k1", `{"phone":"+5355550101","purpose":"login"}`)
+	t.Logf("inactive app: %d %s", st, strings.TrimSpace(body))
+	if st != 403 || !strings.Contains(body, "app_inactive") {
+		t.Fatal("inactive app handling")
+	}
+	app.IsActive = true
+	if _, err := env.st.UpdateApp(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	for name, payload := range map[string]string{
+		"unknown-field": `{"phone":"+5355550101","purpose":"login","extra":true}`,
+		"trailing":      `{"phone":"+5355550101","purpose":"login"} {"x":1}`,
+		"trailing-text": `{"phone":"+5355550101","purpose":"login"} garbage`,
+	} {
+		st, body = probeAPICall(t, env.ts.URL, "POST", "/v1/otp/send", key, "k-"+name, payload)
+		t.Logf("%s: status=%d body=%s", name, st, strings.TrimSpace(body))
+		if st != 400 || !strings.Contains(body, "invalid_json") {
+			t.Fatalf("%s not rejected: %d %s", name, st, body)
+		}
+	}
+	big := strings.Repeat(" ", 2<<20) + `{"phone":"+5355550101","purpose":"login"}`
+	start := time.Now()
+	st, body = probeAPICall(t, env.ts.URL, "POST", "/v1/otp/send", key, "k-big", big)
+	t.Logf("2MB body API send: status=%d dur=%s body=%s", st, time.Since(start), strings.TrimSpace(body))
+	if st != 400 || !strings.Contains(body, "invalid_json") {
+		t.Fatalf("2MB body not rejected: %d %s", st, body)
+	}
+	// Invalid API key flood has no rate limiting either (DB read per request).
+	codes := map[int]int{}
+	for i := 0; i < 30; i++ {
+		st, _ := probeAPICall(t, env.ts.URL, "GET", "/v1/otp/requests/otp_x", fmt.Sprintf("bogus-%d", i), "", "")
+		codes[st]++
+	}
+	t.Logf("30 bogus API key requests statuses=%v", codes)
+}
+
+// --- SEC-PROBE-08b: worker pairing input limits and uniform errors ---
+
+func TestSecProbeWorkerPairInputLimitsAndUniformErrors(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	h := env.ts.Config.Handler
+	post := func(body string) (int, string) {
+		req := httptest.NewRequest("POST", "/api/worker/pair", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	big := strings.Repeat(" ", 2<<20) + `{"code":"AAAA-AAAA"}`
+	runtime.GC()
+	var m1, m2 runtime.MemStats
+	runtime.ReadMemStats(&m1)
+	start := time.Now()
+	stBig, bodyBig := post(big)
+	runtime.ReadMemStats(&m2)
+	t.Logf("2MB pair body: status=%d dur=%s allocDelta=%.1fMB body=%s", stBig, time.Since(start), float64(m2.TotalAlloc-m1.TotalAlloc)/(1<<20), strings.TrimSpace(bodyBig))
+	if stBig != http.StatusBadRequest || !strings.Contains(bodyBig, "invalid_json") {
+		t.Fatalf("big pair body not rejected: %d %s", stBig, bodyBig)
+	}
+	for _, p := range []string{`{"code":"AAAA-AAAA","extra":1}`, `{"code":"AAAA-AAAA"} garbage`} {
+		st, body := post(p)
+		t.Logf("pair payload %q -> status=%d body=%s", p, st, strings.TrimSpace(body))
+		if st != http.StatusBadRequest || !strings.Contains(body, "invalid_json") {
+			t.Fatalf("unexpected pair validation: %d %s", st, body)
+		}
+	}
+	// Invalid and expired codes return identical error bodies.
+	dev, err := env.st.CreateDevice(ctx, "PairErr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatted, _, _ := otp.GeneratePairingCode()
+	_ = env.st.SetPairingCode(ctx, dev.ID, otp.HashPairingCode(formatted), time.Now().Add(-time.Minute).UnixMilli())
+	stExp, bodyExp := post(fmt.Sprintf(`{"code":%q}`, formatted))
+	stBad, bodyBad := post(`{"code":"ZZZZ-ZZZZ"}`)
+	t.Logf("expired code -> %d %s; invalid code -> %d %s", stExp, strings.TrimSpace(bodyExp), stBad, strings.TrimSpace(bodyBad))
+	if stExp != http.StatusBadRequest || stBad != http.StatusBadRequest || bodyExp != bodyBad {
+		t.Fatalf("pairing errors differ: %d %q vs %d %q", stExp, bodyExp, stBad, bodyBad)
+	}
+}
+
+// --- SEC-PROBE-09: worker WebSocket auth / Origin / limits / IDOR ---
+
+func probeWSURL(env *testEnv) string {
+	return strings.Replace(env.ts.URL, "http://", "ws://", 1) + "/ws/worker"
+}
+
+func probeDialWS(env *testEnv, token string, extra http.Header) (*websocket.Conn, *http.Response, error) {
+	h := http.Header{}
+	if token != "" {
+		h.Set("Authorization", "Bearer "+token)
+	}
+	for k, vs := range extra {
+		for _, v := range vs {
+			h.Add(k, v)
+		}
+	}
+	return websocket.DefaultDialer.Dial(probeWSURL(env), h)
+}
+
+func probeReadMsg(conn *websocket.Conn, timeout time.Duration) (map[string]any, error) {
+	conn.SetReadDeadline(time.Now().Add(timeout))
+	_, data, err := conn.ReadMessage()
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func TestSecProbeWorkerWSAuthOriginLimitIDOR(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	devAuth, tokenAuth := probePairDevice(t, env, "Auth Phone")
+	devA, tokenA := probePairDevice(t, env, "Phone A")
+	devB, tokenB := probePairDevice(t, env, "Phone B")
+
+	// No auth / bad token -> 401 JSON.
+	resp, err := http.Get(env.ts.URL + "/ws/worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	t.Logf("WS no auth: %d %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	if resp.StatusCode != 401 {
+		t.Fatalf("no auth status=%d", resp.StatusCode)
+	}
+	connBad, respBad, err := probeDialWS(env, "ocp_dev_bogus", nil)
+	if connBad != nil {
+		connBad.Close()
+	}
+	if err == nil || respBad == nil || respBad.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("bad token expected 401, err=%v resp=%v", err, respBad)
+	}
+	respBad.Body.Close()
+	t.Logf("WS bad token: %d", respBad.StatusCode)
+
+	// Valid token with arbitrary Origin succeeds (bearer auth, no ambient cookie).
+	connOrigin, respOrigin, err := probeDialWS(env, tokenAuth, http.Header{"Origin": {"http://evil.example"}})
+	if err != nil {
+		t.Fatalf("valid token with foreign Origin rejected: %v resp=%v", err, respOrigin)
+	}
+	welcome, err := probeReadMsg(connOrigin, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("WS foreign Origin accepted with bearer token; first msg type=%v", welcome["type"])
+	connOrigin.Close()
+
+	// Revoked device: token_hash is NULLed by RevokeDevice, so lookup yields 401
+	// (the handler's 403 branch is unreachable for normally revoked devices).
+	if _, err := env.st.RevokeDevice(ctx, devAuth.ID); err != nil {
+		t.Fatal(err)
+	}
+	connRev, respRev, err := probeDialWS(env, tokenAuth, nil)
+	if connRev != nil {
+		connRev.Close()
+	}
+	if err == nil || respRev == nil || (respRev.StatusCode != http.StatusForbidden && respRev.StatusCode != http.StatusUnauthorized) {
+		t.Fatalf("revoked token expected 401/403, err=%v resp=%v", err, respRev)
+	}
+	respRev.Body.Close()
+	t.Logf("WS revoked token: %d (401 expected because revoke NULLs token_hash)", respRev.StatusCode)
+
+	// Oversized message (65KB) exceeds read limit -> connection closed.
+	connBig, _, err := probeDialWS(env, tokenA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probeReadMsg(connBig, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := connBig.WriteMessage(websocket.TextMessage, bytes.Repeat([]byte("a"), 65<<10)); err != nil {
+		t.Fatal(err)
+	}
+	_, errBig := probeReadMsg(connBig, 3*time.Second)
+	t.Logf("WS 65KB message read result: %v", errBig)
+	if errBig == nil {
+		t.Fatal("oversized message did not close connection")
+	}
+	connBig.Close()
+
+	// Malformed JSON ignored; connection alive; heartbeat gets ack.
+	connMal, _, err := probeDialWS(env, tokenA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probeReadMsg(connMal, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := connMal.WriteMessage(websocket.TextMessage, []byte("{not json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := connMal.WriteJSON(map[string]any{"type": "heartbeat", "battery_level": 50, "is_charging": true}); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := probeReadMsg(connMal, 3*time.Second)
+	if err != nil {
+		t.Fatalf("connection unusable after malformed json: %v", err)
+	}
+	t.Logf("WS after malformed json received type=%v", ack["type"])
+	connMal.Close()
+
+	// Cross-device attempt takeover attempt.
+	app, _, err := env.st.CreateApp(ctx, "WS IDOR App")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.ApplyTelemetry(ctx, devA.ID, store.Telemetry{Model: "A", Sims: []store.SimReport{{Slot: 0, Present: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	sims, err := env.st.ListSimsByDevice(ctx, devA.ID)
+	if err != nil || len(sims) == 0 {
+		t.Fatalf("sims: %v %v", sims, err)
+	}
+	otpIDA, _ := probeInsertPendingOTP(t, env, app.ID, "+5355550103", "login", "ws-idor", "999999", 5)
+	_, jobA, err := env.st.GetOTPByIdempotencyKey(ctx, app.ID, "ws-idor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := &store.SMSAttempt{JobID: jobA.ID, SimID: sims[0].ID, DeviceID: devA.ID}
+	if err := env.st.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	// Device B tries job_started / job_sent / job_delivered for A's attempt.
+	connB, _, err := probeDialWS(env, tokenB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probeReadMsg(connB, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []map[string]any{
+		{"type": "job_started", "attempt_id": attempt.ID},
+		{"type": "job_sent", "attempt_id": attempt.ID, "result_code": -1},
+		{"type": "job_delivered", "attempt_id": attempt.ID, "receipt_code": -1},
+	} {
+		if err := connB.WriteJSON(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(400 * time.Millisecond)
+	attAfter, _ := env.st.GetAttempt(ctx, attempt.ID)
+	jobAfter, _ := env.st.GetJob(ctx, jobA.ID)
+	otpAfter, _ := env.st.GetOTPRequestForApp(ctx, otpIDA, app.ID)
+	t.Logf("after B spoofed events: attemptStatus=%s deliveryCode=%v jobStatus=%s otpStatus=%s",
+		attAfter.Status, attAfter.DeliveryResultCode, jobAfter.Status, otpAfter.Status)
+	if attAfter.Status != "offered" || attAfter.DeliveryResultCode != nil || jobAfter.Status != "queued" || otpAfter.Status != "pending" {
+		t.Fatalf("cross-device event accepted: att=%+v job=%+v otp=%+v", attAfter, jobAfter, otpAfter)
+	}
+	connB.Close()
+	// Legit device A can report job_sent and it reconciles.
+	connA, _, err := probeDialWS(env, tokenA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probeReadMsg(connA, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := connA.WriteJSON(map[string]any{"type": "job_sent", "attempt_id": attempt.ID, "result_code": -1}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		j, _ := env.st.GetJob(ctx, jobA.ID)
+		if j.Status == "sent" || time.Now().After(deadline) {
+			t.Logf("after A legit job_sent: jobStatus=%s", j.Status)
+			if j.Status != "sent" {
+				t.Fatal("legit job_sent did not reconcile")
+			}
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	connA.Close()
+	_ = devB
+}
+
+// --- SEC-PROBE-10: XSS/escaping, headers, cookies, sessions, redirects, static ---
+
+func TestSecProbeXSSHeadersCookiesRedirectsStatic(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	nr := probeNoRedirect()
+
+	// Reflected flash on login page must be escaped.
+	payload := `"><img src=x onerror=alert(1)>`
+	resp, err := nr.Get(env.ts.URL + "/login?ok=" + url.QueryEscape(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(loginBody), "<img src=x onerror=") {
+		t.Fatalf("raw XSS payload reflected in login flash: %s", snippet(string(loginBody)))
+	}
+	if !strings.Contains(string(loginBody), "&lt;img src=x onerror=alert(1)&gt;") {
+		t.Logf("escaped payload not found verbatim; body snippet=%s", snippet(string(loginBody)))
+	}
+	// Flash text is attacker-controlled content (escaped) on the login page.
+	respSpoof, err := nr.Get(env.ts.URL + "/login?ok=" + url.QueryEscape("Aviso falso: tu sesión expiró, vuelve a entrar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoofBody, _ := io.ReadAll(respSpoof.Body)
+	respSpoof.Body.Close()
+	if !strings.Contains(string(spoofBody), "Aviso falso: tu sesión expiró, vuelve a entrar") {
+		t.Fatal("expected reflected ok flash text on login page")
+	}
+	t.Logf("login?ok= reflects arbitrary escaped text into green success alert (content spoofing, no XSS)")
+	// Security headers on login/health/API/404/static.
+	checkHeaders := func(label string, h http.Header) {
+		want := map[string]string{
+			"X-Content-Type-Options": "nosniff",
+			"X-Frame-Options":        "DENY",
+			"Referrer-Policy":        "same-origin",
+		}
+		for k, v := range want {
+			if h.Get(k) != v {
+				t.Fatalf("%s header %s=%q want %q", label, k, h.Get(k), v)
+			}
+		}
+		if !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self'") || strings.Contains(h.Get("Content-Security-Policy"), "unsafe-eval") {
+			t.Fatalf("%s CSP unexpected: %q", label, h.Get("Content-Security-Policy"))
+		}
+		if strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self' 'unsafe-inline'") {
+			t.Fatalf("%s CSP allows inline scripts", label)
+		}
+	}
+	resp, _ = nr.Get(env.ts.URL + "/login")
+	checkHeaders("login", resp.Header)
+	if resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("login cache-control=%q", resp.Header.Get("Cache-Control"))
+	}
+	resp.Body.Close()
+	resp, _ = nr.Get(env.ts.URL + "/healthz")
+	checkHeaders("healthz", resp.Header)
+	hb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var health map[string]any
+	if err := json.Unmarshal(hb, &health); err != nil {
+		t.Fatalf("healthz json: %v body=%s", err, hb)
+	}
+	t.Logf("healthz keys=%v body=%s", keysOf(health), strings.TrimSpace(string(hb)))
+	resp, _ = nr.Get(env.ts.URL + "/static/css/app.css")
+	checkHeaders("static", resp.Header)
+	if resp.Header.Get("Cache-Control") != "public, max-age=3600" {
+		t.Fatalf("static cache-control=%q", resp.Header.Get("Cache-Control"))
+	}
+	resp.Body.Close()
+	resp, _ = nr.Get(env.ts.URL + "/does-not-exist")
+	checkHeaders("404", resp.Header)
+	resp.Body.Close()
+	resp, _ = nr.Get(env.ts.URL + "/v1/unknown")
+	checkHeaders("api404", resp.Header)
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("api404 content-type=%q", resp.Header.Get("Content-Type"))
+	}
+	resp.Body.Close()
+
+	// Session cookie attributes with CookieSecure=true and false.
+	checkCookie := func(secure bool) {
+		secret, _ := env.st.Secret(ctx, "otp_secret")
+		svc := service.New(env.st, env.pool, secret)
+		srv, err := New(config.Config{PublicURL: "https://otp.example.test", CookieSecure: secure}, env.st, svc, env.pool, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		form := url.Values{"username": {"admin"}, "password": {env.pw}}
+		req := httptest.NewRequest("POST", "/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("cookie-secure=%v login status=%d body=%s", secure, rec.Code, snippet(rec.Body.String()))
+		}
+		var c *http.Cookie
+		for _, ck := range rec.Result().Cookies() {
+			if ck.Name == sessionCookie {
+				c = ck
+			}
+		}
+		if c == nil {
+			t.Fatal("no session cookie")
+		}
+		t.Logf("cookie secure=%v: HttpOnly=%v Secure=%v SameSite=%v Path=%q MaxAge=%d Domain=%q",
+			secure, c.HttpOnly, c.Secure, c.SameSite, c.Path, c.MaxAge, c.Domain)
+		if !c.HttpOnly || c.Secure != secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
+			t.Fatalf("cookie attributes wrong: %+v", c)
+		}
+		if c.MaxAge <= 0 || c.MaxAge > 7*24*3600 {
+			t.Fatalf("cookie MaxAge=%d", c.MaxAge)
+		}
+	}
+	checkCookie(true)
+	checkCookie(false)
+
+	// Logout invalidates session server-side.
+	cookie := probeCookieHeader(t, env)
+	u, _ := url.Parse(env.ts.URL)
+	jar, _ := cookiejar.New(nil)
+	for _, c := range env.client.Jar.Cookies(u) {
+		jar.SetCookies(u, []*http.Cookie{c})
+	}
+	nrJar := &http.Client{Jar: jar, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	reqLogout, _ := http.NewRequest("POST", env.ts.URL+"/logout", strings.NewReader(url.Values{"_csrf": {env.csrf}}.Encode()))
+	reqLogout.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	respLogout, err := nrJar.Do(reqLogout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respLogout.Body.Close()
+	if respLogout.StatusCode != http.StatusSeeOther {
+		t.Fatalf("logout status=%d", respLogout.StatusCode)
+	}
+	// Reuse the OLD cookie value -> must be redirected to /login.
+	reqReuse, _ := http.NewRequest("GET", env.ts.URL+"/apps", nil)
+	reqReuse.Header.Set("Cookie", cookie)
+	respReuse, err := nr.Do(reqReuse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, respReuse.Body)
+	respReuse.Body.Close()
+	t.Logf("old session cookie after logout: status=%d loc=%q", respReuse.StatusCode, respReuse.Header.Get("Location"))
+	if respReuse.StatusCode != http.StatusSeeOther || respReuse.Header.Get("Location") != "/login" {
+		t.Fatalf("session not invalidated on logout: %d %q", respReuse.StatusCode, respReuse.Header.Get("Location"))
+	}
+
+	// Server-side session expiry.
+	env2 := newTestEnv(t)
+	u2, _ := url.Parse(env2.ts.URL)
+	jar2, _ := cookiejar.New(nil)
+	for _, c := range env2.client.Jar.Cookies(u2) {
+		jar2.SetCookies(u2, []*http.Cookie{c})
+	}
+	cookie2 := probeCookieHeader(t, env2)
+	if _, err := env2.st.DB().Exec(`UPDATE sessions SET expires_at = ?`, time.Now().Add(-time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	reqExp, _ := http.NewRequest("GET", env2.ts.URL+"/apps", nil)
+	reqExp.Header.Set("Cookie", cookie2)
+	respExp, err := nr.Do(reqExp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, respExp.Body)
+	respExp.Body.Close()
+	t.Logf("expired session cookie: status=%d loc=%q set-cookie=%v", respExp.StatusCode, respExp.Header.Get("Location"), respExp.Header.Values("Set-Cookie"))
+	if respExp.StatusCode != http.StatusSeeOther || respExp.Header.Get("Location") != "/login" {
+		t.Fatalf("expired session accepted: %d", respExp.StatusCode)
+	}
+	// Re-establish a valid session for env2 before the authenticated XSS views.
+	env2.login()
+
+	// XSS via stored fields (app/device/template/reference) and logs q.
+	app, _, err := env2.st.CreateApp(ctx, payload)
+	if err != nil {
+		t.Fatalf("create app with payload: %v", err)
+	}
+	if _, err := env2.st.CreateDevice(ctx, payload); err != nil {
+		t.Fatalf("create device with payload: %v", err)
+	}
+	tplBody := `<img src=x onerror=alert(1)> {code}`
+	if _, err := env2.st.CreateTemplate(ctx, app.ID, "login", payload, tplBody); err != nil {
+		t.Fatalf("create template with payload: %v", err)
+	}
+	refPayload := `<svg/onload=alert(2)>`
+	otpID, _ := probeInsertPendingOTP(t, env2, app.ID, "+5355550105", "login", "xss-ref", "123456", 5)
+	if _, err := env2.st.DB().Exec(`UPDATE otp_requests SET reference = ? WHERE id = ?`, refPayload, otpID); err != nil {
+		t.Fatal(err)
+	}
+	// Authenticated GETs (use env2 client jar).
+	checkEscaped := func(label, path string) {
+		resp, err := env2.client.Get(env2.ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		s := string(b)
+		for _, raw := range []string{"<img src=x onerror=", "<svg/onload="} {
+			if strings.Contains(s, raw) {
+				t.Fatalf("%s leaked raw payload %q", label, raw)
+			}
+		}
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s status=%d", label, resp.StatusCode)
+		}
+	}
+	checkEscaped("apps", "/apps")
+	checkEscaped("app detail", fmt.Sprintf("/apps/%d", app.ID))
+	checkEscaped("devices", "/devices")
+	checkEscaped("logs q", "/logs?q="+url.QueryEscape(payload))
+	checkEscaped("logs list", "/logs")
+	checkEscaped("log detail", "/logs/"+otpID)
+	t.Logf("stored/reflected XSS payloads escaped in app/device/template/logs views")
+
+	// Open redirect probes: Host/X-Forwarded-Host/next param ignored, Locations relative.
+	reqL, _ := http.NewRequest("POST", env.ts.URL+"/login", strings.NewReader(url.Values{"username": {"admin"}, "password": {env.pw}, "next": {"https://evil.example"}}.Encode()))
+	reqL.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqL.Header.Set("X-Forwarded-Host", "evil.example")
+	// Use a fresh direct handler call to avoid lockout state.
+	reqD := httptest.NewRequest("POST", "/login?next=https://evil.example", strings.NewReader(url.Values{"username": {"admin"}, "password": {env.pw}}.Encode()))
+	reqD.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqD.Host = "evil.example"
+	reqD.RemoteAddr = "192.0.2.77:1234"
+	srv2Secret, _ := env2.st.Secret(ctx, "otp_secret")
+	srv2, _ := New(config.Config{PublicURL: "https://otp.example.test", CookieSecure: true}, env2.st, service.New(env2.st, env2.pool, srv2Secret), env2.pool, srv2Secret)
+	recD := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(recD, reqD)
+	t.Logf("login redirect loc=%q host=%q", recD.Header().Get("Location"), recD.Header().Get("Host"))
+	if recD.Code != http.StatusSeeOther || recD.Header().Get("Location") != "/" {
+		t.Fatalf("login redirect unexpected: %d %q", recD.Code, recD.Header().Get("Location"))
+	}
+
+	// Static path traversal attempts.
+	traversal := []string{
+		"/static/../templates/layout.html",
+		"/static/%2e%2e/templates/layout.html",
+		"/static/..%2ftemplates%2flayout.html",
+		"/static/..%5ctemplates%5clayout.html",
+		"/static/%2e%2e%2f%2e%2e%2fgo.mod",
+		"/static//../templates/login.html",
+		"/static/..;/templates/layout.html",
+	}
+	for _, p := range traversal {
+		reqT := httptest.NewRequest("GET", p, nil)
+		recT := httptest.NewRecorder()
+		env2.ts.Config.Handler.ServeHTTP(recT, reqT)
+		bodyT := recT.Body.String()
+		leaked := strings.Contains(bodyT, "OpenCuOTP") && strings.Contains(bodyT, "{{define") || strings.Contains(bodyT, "module github.com") || strings.Contains(bodyT, `name="csrf-token"`)
+		t.Logf("traversal %q -> status=%d location=%q len=%d leaked=%v", p, recT.Code, recT.Header().Get("Location"), len(bodyT), leaked)
+		if leaked || recT.Code == 200 && p != "/static/" {
+			t.Fatalf("traversal served unexpected content: %s", snippet(bodyT))
+		}
+	}
+	// Directory listing at /static/.
+	respDir, err := nr.Get(env2.ts.URL + "/static/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirBody, _ := io.ReadAll(respDir.Body)
+	respDir.Body.Close()
+	t.Logf("GET /static/ status=%d content-type=%s snippet=%s", respDir.StatusCode, respDir.Header.Get("Content-Type"), snippet(string(dirBody)))
+
+	// Method/path edge cases.
+	edges := []struct{ method, path string }{
+		{"POST", "/healthz"}, {"GET", "/logout"}, {"PUT", "/v1/otp/send"}, {"DELETE", "/apps"},
+		{"POST", "/login/extra"}, {"GET", "/static"}, {"POST", "/api/worker/pair"}, {"POST", "/ws/worker"},
+	}
+	for _, e := range edges {
+		reqE := httptest.NewRequest(e.method, e.path, strings.NewReader(""))
+		recE := httptest.NewRecorder()
+		env2.ts.Config.Handler.ServeHTTP(recE, reqE)
+		t.Logf("%s %s -> status=%d ct=%q", e.method, e.path, recE.Code, recE.Header().Get("Content-Type"))
+	}
+	// Static/post logout checks should not mutate.
+	respLogoutGet, err := nrJar.Get(env2.ts.URL + "/logout")
+	if err == nil {
+		respLogoutGet.Body.Close()
+	}
+	_ = cookie
+}
+
+func keysOf(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// --- SEC-PROBE-10b: every admin GET (including new partials) requires a session ---
+
+func TestSecProbeAdminGETRoutesRequireSession(t *testing.T) {
+	env := newTestEnv(t)
+	h := env.ts.Config.Handler
+	routes := []string{
+		"/", "/partials/overview", "/apps", "/apps/1", "/devices", "/partials/devices",
+		"/partials/devices/1", "/partials/devices/1/sims", "/partials/devices/1/pairing",
+		"/logs", "/logs/otp_x", "/metrics", "/metrics/export.csv", "/settings",
+	}
+	for _, p := range routes {
+		req := httptest.NewRequest("GET", p, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Fatalf("GET %s anon status=%d loc=%q", p, rec.Code, rec.Header().Get("Location"))
+		}
+		reqH := httptest.NewRequest("GET", p, nil)
+		reqH.Header.Set("HX-Request", "true")
+		recH := httptest.NewRecorder()
+		h.ServeHTTP(recH, reqH)
+		if recH.Code != http.StatusUnauthorized || recH.Header().Get("HX-Redirect") != "/login" {
+			t.Fatalf("GET %s anon HTMX status=%d hx=%q", p, recH.Code, recH.Header().Get("HX-Redirect"))
+		}
+	}
+	t.Logf("all %d admin GET routes (incl. new partials) redirect unauthenticated callers; HTMX gets 401+HX-Redirect", len(routes))
+}
+
+// --- SEC-PROBE-11: retention purge and manual delete cascades ---
+
+func TestSecProbeRetentionAndDeleteCascade(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	app, _, err := env.st.CreateApp(ctx, "Retention App")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-100 * 24 * time.Hour).UnixMilli()
+	seed := func(idem, status string, jobStatus string) (otpID, jobID string) {
+		otpID, jobID = probeInsertPendingOTP(t, env, app.ID, "+5355550109", "login", idem, "123456", 5)
+		mustExec := func(q string, args ...any) {
+			if _, err := env.st.DB().Exec(q, args...); err != nil {
+				t.Fatalf("seed %s: %v", idem, err)
+			}
+		}
+		mustExec(`UPDATE otp_requests SET created_at = ?, status = ? WHERE id = ?`, old, status, otpID)
+		mustExec(`UPDATE sms_jobs SET created_at = ?, status = ? WHERE id = ?`, old, jobStatus, jobID)
+		// Add an attempt referencing valid sim/device for cascade check.
+		dev, _ := env.st.CreateDevice(ctx, "RetDev-"+idem)
+		_ = env.st.ApplyTelemetry(ctx, dev.ID, store.Telemetry{Sims: []store.SimReport{{Slot: 0, Present: true}}})
+		sims, _ := env.st.ListSimsByDevice(ctx, dev.ID)
+		if len(sims) > 0 {
+			att := &store.SMSAttempt{JobID: jobID, SimID: sims[0].ID, DeviceID: dev.ID}
+			if err := env.st.CreateAttempt(ctx, att); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	delID, delJob := seed("old-verified", "verified", "delivered")
+	keepPending, _ := seed("old-pending", "pending", "queued")
+	keepQueued, keepQueuedJob := seed("old-verified-queued", "verified", "queued")
+	cutoff := time.Now().Add(-90 * 24 * time.Hour).UnixMilli()
+	n, err := env.st.PurgeOldOTPRequests(ctx, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("PurgeOldOTPRequests deleted=%d", n)
+	if n != 1 {
+		t.Fatalf("purge deleted=%d want 1", n)
+	}
+	if _, err := env.st.GetOTPRequest(ctx, delID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("old verified not purged: %v", err)
+	}
+	if _, err := env.st.GetJob(ctx, delJob); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cascade job not purged: %v", err)
+	}
+	for _, id := range []string{keepPending, keepQueued} {
+		if _, err := env.st.GetOTPRequest(ctx, id); err != nil {
+			t.Fatalf("kept request %s missing: %v", id, err)
+		}
+	}
+	if _, err := env.st.GetJob(ctx, keepQueuedJob); err != nil {
+		t.Fatalf("kept queued job missing: %v", err)
+	}
+	// Manual delete: pending rejected, queued job terminal guard, terminal allowed.
+	if err := env.st.DeleteOTPRequest(ctx, keepPending); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("pending delete err=%v want conflict", err)
+	}
+	// Make pending request terminal but job still queued -> conflict.
+	if _, err := env.st.DB().Exec(`UPDATE otp_requests SET status = 'failed' WHERE id = ?`, keepQueued); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.DeleteOTPRequest(ctx, keepQueued); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("queued job delete err=%v want conflict", err)
+	}
+	// Terminal request + terminal job deletes with cascade.
+	if _, err := env.st.DB().Exec(`UPDATE otp_requests SET status = 'verified' WHERE id = ?`, keepPending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.DB().Exec(`UPDATE sms_jobs SET status = 'delivered' WHERE otp_request_id = ?`, keepPending); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.DeleteOTPRequest(ctx, keepPending); err != nil {
+		t.Fatalf("terminal delete failed: %v", err)
+	}
+	var jobCount int
+	if err := env.st.DB().QueryRow(`SELECT COUNT(*) FROM sms_jobs WHERE otp_request_id = ?`, keepPending).Scan(&jobCount); err != nil {
+		t.Fatal(err)
+	}
+	if jobCount != 0 {
+		t.Fatalf("job rows left after delete: %d", jobCount)
+	}
+	t.Logf("retention/manual delete cascade and guards OK")
+}
+
+// --- SEC-PROBE-12: CI / config observations (static) ---
+
+func TestSecProbeConfigCookieSecureDefaults(t *testing.T) {
+	// Observation test for default derivation and health info shape.
+	t.Setenv("PUBLIC_URL", "")
+	t.Setenv("COOKIE_SECURE", "")
+	cfg := config.Load()
+	t.Logf("config.Load with PUBLIC_URL empty and COOKIE_SECURE unset: CookieSecure=%v PublicURL=%q", cfg.CookieSecure, cfg.PublicURL)
+	t.Setenv("PUBLIC_URL", "https://opencuotp-production.up.railway.app")
+	cfg = config.Load()
+	t.Logf("config.Load with https PUBLIC_URL: CookieSecure=%v", cfg.CookieSecure)
+	if !cfg.CookieSecure {
+		t.Fatal("expected CookieSecure true with https PUBLIC_URL")
+	}
+}

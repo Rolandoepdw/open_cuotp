@@ -1,0 +1,626 @@
+﻿=== Symbol Results ===
+
+Vulnerability #1: GO-2026-7052
+    Excessive CPU usage in ReverseProxy when forwarding many trailers in
+    net/http/httputil
+  More info: https://pkg.go.dev/vuln/GO-2026-7052
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.12
+    Example traces found:
+      #1: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader, which eventually calls http.http2responseWriterState.writeChunk
+      #2: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader, which eventually calls http.http2responseWriterState.writeChunk
+
+Vulnerability #2: GO-2026-7039
+    Small field names can pin large Content-Disposition headers in memory in
+    mime/multipart
+  More info: https://pkg.go.dev/vuln/GO-2026-7039
+  Standard library
+    Found in: mime/multipart@go1.26.3
+    Fixed in: mime/multipart@go1.26.12
+    Example traces found:
+      #1: web/handlers_settings.go:55:38: web.Server.handleSettingsUpdate calls http.Request.PostFormValue, which eventually calls multipart.Reader.ReadForm
+
+Vulnerability #3: GO-2026-7037
+    Excessive allocations in media type parsing in net/http, net/http/httputil,
+    and mime/multipart
+  More info: https://pkg.go.dev/vuln/GO-2026-7037
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.12
+    Example traces found:
+      #1: web/auth.go:38:23: web.Server.handleLogin calls http.Request.ParseForm
+      #2: web/handlers_settings.go:55:38: web.Server.handleSettingsUpdate calls http.Request.PostFormValue
+      #3: web/handlers_settings.go:55:38: web.Server.handleSettingsUpdate calls http.Request.PostFormValue, which eventually calls multipart.Reader.ReadForm
+
+Vulnerability #4: GO-2026-6859
+    HTTP/1 server crash due to MaxBytesReader header race in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6859
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.11
+    Example traces found:
+      #1: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.CanonicalHeaderKey
+      #2: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #3: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader, which eventually calls http.Header.Del
+      #4: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #5: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #6: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #7: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #8: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #9: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #10: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #11: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #12: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #13: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #14: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #15: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #16: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #17: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #18: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #19: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #20: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #21: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #22: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #23: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #24: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #25: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #26: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.WriteString
+
+Vulnerability #5: GO-2026-6809
+    Distrust compromised intermediate certificates in crypto/x509
+  More info: https://pkg.go.dev/vuln/GO-2026-6809
+  Standard library
+    Found in: crypto/x509@go1.26.3
+    Fixed in: crypto/x509@go1.26.10
+    Example traces found:
+      #1: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls x509.Certificate.Verify
+
+Vulnerability #6: GO-2026-6617
+    HTTP/2 server crash due to HPACK encoder race in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6617
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.9
+    Example traces found:
+      #1: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #2: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #3: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #4: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #5: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #6: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #7: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #8: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #9: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #10: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #11: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #12: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #13: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #14: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #15: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #16: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #17: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #18: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #19: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #20: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #21: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #22: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #23: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #24: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #25: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #26: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #27: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #28: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #29: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ConnectionError.Error
+      #30: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ConnectionError.Error
+      #31: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ErrCode.String
+      #32: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ErrCode.String
+      #33: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameHeader.String
+      #34: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameHeader.String
+      #35: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameType.String
+      #36: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameType.String
+      #37: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameWriteRequest.String
+      #38: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameWriteRequest.String
+      #39: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2Setting.String
+      #40: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2Setting.String
+      #41: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2SettingID.String
+      #42: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2SettingID.String
+      #43: internal/otp/otp.go:306:48: otp.NewID calls http.http2StreamError.Error
+      #44: internal/otp/otp.go:306:48: otp.NewID calls http.http2StreamError.Error
+      #45: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2bufferedWriterTimeoutWriter.Write
+      #46: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2bufferedWriterTimeoutWriter.Write
+      #47: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2chunkWriter.Write
+      #48: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2chunkWriter.Write
+      #49: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2connError.Error
+      #50: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2connError.Error
+      #51: internal/otp/otp.go:306:48: otp.NewID calls http.http2duplicatePseudoHeaderError.Error
+      #52: internal/otp/otp.go:306:48: otp.NewID calls http.http2duplicatePseudoHeaderError.Error
+      #53: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldNameError.Error
+      #54: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldNameError.Error
+      #55: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldValueError.Error
+      #56: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldValueError.Error
+      #57: internal/otp/otp.go:306:48: otp.NewID calls http.http2pseudoHeaderError.Error
+      #58: internal/otp/otp.go:306:48: otp.NewID calls http.http2pseudoHeaderError.Error
+      #59: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.http2requestBody.Read
+      #60: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.http2requestBody.Read
+      #61: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2responseWriter.Write
+      #62: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2responseWriter.Write
+      #63: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader
+      #64: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader
+      #65: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.http2responseWriter.WriteString
+      #66: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.http2responseWriter.WriteString
+      #67: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2writeData.String
+      #68: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2writeData.String
+      #69: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #70: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #71: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #72: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #73: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #74: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #75: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #76: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #77: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #78: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #79: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #80: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #81: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #82: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #83: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #84: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #85: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #86: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #87: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.WriteString
+      #88: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.WriteString
+
+Vulnerability #7: GO-2026-6613
+    HTTP/1 server connection desynchronization after 2xx CONNECT response in
+    net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6613
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.9
+    Example traces found:
+      #1: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.CanonicalHeaderKey
+      #2: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #3: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader, which eventually calls http.Header.Del
+      #4: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #5: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #6: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #7: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #8: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #9: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #10: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #11: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #12: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #13: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #14: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #15: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #16: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #17: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #18: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #19: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #20: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #21: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #22: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #23: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #24: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #25: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #26: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.WriteString
+
+Vulnerability #8: GO-2026-6612
+    Double flow control refund on HTTP/2 server streams in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6612
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.9
+    Example traces found:
+      #1: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #2: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #3: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #4: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #5: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #6: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #7: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #8: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #9: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #10: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #11: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #12: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #13: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #14: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #15: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #16: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #17: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #18: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #19: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #20: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #21: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #22: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #23: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #24: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #25: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #26: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #27: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #28: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #29: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ConnectionError.Error
+      #30: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ConnectionError.Error
+      #31: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ErrCode.String
+      #32: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ErrCode.String
+      #33: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameHeader.String
+      #34: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameHeader.String
+      #35: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameType.String
+      #36: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameType.String
+      #37: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameWriteRequest.String
+      #38: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameWriteRequest.String
+      #39: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2Setting.String
+      #40: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2Setting.String
+      #41: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2SettingID.String
+      #42: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2SettingID.String
+      #43: internal/otp/otp.go:306:48: otp.NewID calls http.http2StreamError.Error
+      #44: internal/otp/otp.go:306:48: otp.NewID calls http.http2StreamError.Error
+      #45: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2bufferedWriterTimeoutWriter.Write
+      #46: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2bufferedWriterTimeoutWriter.Write
+      #47: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2chunkWriter.Write
+      #48: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2chunkWriter.Write
+      #49: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2connError.Error
+      #50: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2connError.Error
+      #51: internal/otp/otp.go:306:48: otp.NewID calls http.http2duplicatePseudoHeaderError.Error
+      #52: internal/otp/otp.go:306:48: otp.NewID calls http.http2duplicatePseudoHeaderError.Error
+      #53: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldNameError.Error
+      #54: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldNameError.Error
+      #55: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldValueError.Error
+      #56: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldValueError.Error
+      #57: internal/otp/otp.go:306:48: otp.NewID calls http.http2pseudoHeaderError.Error
+      #58: internal/otp/otp.go:306:48: otp.NewID calls http.http2pseudoHeaderError.Error
+      #59: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.http2requestBody.Read
+      #60: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.http2requestBody.Read
+      #61: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2responseWriter.Write
+      #62: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2responseWriter.Write
+      #63: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader
+      #64: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader
+      #65: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.http2responseWriter.WriteString
+      #66: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.http2responseWriter.WriteString
+      #67: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2writeData.String
+      #68: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2writeData.String
+      #69: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #70: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #71: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #72: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #73: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #74: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #75: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #76: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #77: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #78: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #79: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #80: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #81: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #82: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #83: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #84: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #85: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #86: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #87: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.WriteString
+      #88: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.WriteString
+
+Vulnerability #9: GO-2026-6611
+    Excessive CPU consumption from repeated initial window changes in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6611
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.9
+    Example traces found:
+      #1: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #2: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #3: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #4: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #5: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #6: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #7: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #8: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #9: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #10: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #11: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #12: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #13: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #14: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #15: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #16: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #17: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #18: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #19: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #20: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #21: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #22: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #23: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #24: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #25: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #26: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #27: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #28: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #29: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ConnectionError.Error
+      #30: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ConnectionError.Error
+      #31: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ErrCode.String
+      #32: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ErrCode.String
+      #33: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameHeader.String
+      #34: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameHeader.String
+      #35: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameType.String
+      #36: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameType.String
+      #37: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameWriteRequest.String
+      #38: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameWriteRequest.String
+      #39: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2Setting.String
+      #40: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2Setting.String
+      #41: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2SettingID.String
+      #42: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2SettingID.String
+      #43: internal/otp/otp.go:306:48: otp.NewID calls http.http2StreamError.Error
+      #44: internal/otp/otp.go:306:48: otp.NewID calls http.http2StreamError.Error
+      #45: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2bufferedWriterTimeoutWriter.Write
+      #46: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2bufferedWriterTimeoutWriter.Write
+      #47: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2chunkWriter.Write
+      #48: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2chunkWriter.Write
+      #49: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2connError.Error
+      #50: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2connError.Error
+      #51: internal/otp/otp.go:306:48: otp.NewID calls http.http2duplicatePseudoHeaderError.Error
+      #52: internal/otp/otp.go:306:48: otp.NewID calls http.http2duplicatePseudoHeaderError.Error
+      #53: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldNameError.Error
+      #54: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldNameError.Error
+      #55: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldValueError.Error
+      #56: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldValueError.Error
+      #57: internal/otp/otp.go:306:48: otp.NewID calls http.http2pseudoHeaderError.Error
+      #58: internal/otp/otp.go:306:48: otp.NewID calls http.http2pseudoHeaderError.Error
+      #59: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.http2requestBody.Read
+      #60: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.http2requestBody.Read
+      #61: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2responseWriter.Write
+      #62: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2responseWriter.Write
+      #63: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader
+      #64: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader
+      #65: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.http2responseWriter.WriteString
+      #66: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.http2responseWriter.WriteString
+      #67: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2writeData.String
+      #68: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2writeData.String
+      #69: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #70: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #71: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #72: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #73: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #74: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #75: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #76: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #77: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #78: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #79: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #80: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #81: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #82: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #83: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #84: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #85: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #86: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #87: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.WriteString
+      #88: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.WriteString
+
+Vulnerability #10: GO-2026-6609
+    Lack of limit on size of parsed Range headers in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6609
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.9
+    Example traces found:
+      #1: web/server.go:362:17: web.cacheStatic calls http.fileHandler.ServeHTTP
+
+Vulnerability #11: GO-2026-6608
+    Memory limit bypass when parsing MIME headers in net/textproto,
+    mime/multipart
+  More info: https://pkg.go.dev/vuln/GO-2026-6608
+  Standard library
+    Found in: net/textproto@go1.26.3
+    Fixed in: net/textproto@go1.26.9
+    Example traces found:
+      #1: web/handlers_settings.go:55:38: web.Server.handleSettingsUpdate calls http.Request.PostFormValue, which eventually calls multipart.Reader.ReadForm
+      #2: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe, which eventually calls textproto.Reader.ReadMIMEHeader
+
+Vulnerability #12: GO-2026-6607
+    Reject malformed ECH outer extension references in crypto/tls
+  More info: https://pkg.go.dev/vuln/GO-2026-6607
+  Standard library
+    Found in: crypto/tls@go1.26.3
+    Fixed in: crypto/tls@go1.26.9
+    Example traces found:
+      #1: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe, which eventually calls tls.Conn.HandshakeContext
+      #2: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls tls.Conn.Read
+
+Vulnerability #13: GO-2026-6603
+    HTTP/2 server memory exhaustion due to Trailer headers in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6603
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.9
+    Example traces found:
+      #1: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #2: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Error
+      #3: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #4: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.Header.Get
+      #5: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #6: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.Header.Set
+      #7: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #8: web/server.go:143:13: web.Server.routes calls http.ServeMux.Handle
+      #9: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #10: web/server.go:139:16: web.Server.routes calls http.ServeMux.HandleFunc
+      #11: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #12: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+      #13: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #14: cmd/opencuotp/main.go:108:28: opencuotp.run calls http.Server.Shutdown
+      #15: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #16: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.body.Read
+      #17: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #18: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.bodyEOFSignal.Read
+      #19: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #20: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.bodyLocked.Read
+      #21: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #22: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.checkConnErrorWriter.Write
+      #23: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #24: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.chunkWriter.Write
+      #25: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #26: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.connReader.Read
+      #27: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #28: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.expectContinueReader.Read
+      #29: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ConnectionError.Error
+      #30: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ConnectionError.Error
+      #31: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ErrCode.String
+      #32: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2ErrCode.String
+      #33: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameHeader.String
+      #34: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameHeader.String
+      #35: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameType.String
+      #36: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameType.String
+      #37: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameWriteRequest.String
+      #38: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2FrameWriteRequest.String
+      #39: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2Setting.String
+      #40: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2Setting.String
+      #41: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2SettingID.String
+      #42: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2SettingID.String
+      #43: internal/otp/otp.go:306:48: otp.NewID calls http.http2StreamError.Error
+      #44: internal/otp/otp.go:306:48: otp.NewID calls http.http2StreamError.Error
+      #45: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2bufferedWriterTimeoutWriter.Write
+      #46: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2bufferedWriterTimeoutWriter.Write
+      #47: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2chunkWriter.Write
+      #48: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2chunkWriter.Write
+      #49: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2connError.Error
+      #50: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2connError.Error
+      #51: internal/otp/otp.go:306:48: otp.NewID calls http.http2duplicatePseudoHeaderError.Error
+      #52: internal/otp/otp.go:306:48: otp.NewID calls http.http2duplicatePseudoHeaderError.Error
+      #53: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldNameError.Error
+      #54: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldNameError.Error
+      #55: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldValueError.Error
+      #56: internal/otp/otp.go:306:48: otp.NewID calls http.http2headerFieldValueError.Error
+      #57: internal/otp/otp.go:306:48: otp.NewID calls http.http2pseudoHeaderError.Error
+      #58: internal/otp/otp.go:306:48: otp.NewID calls http.http2pseudoHeaderError.Error
+      #59: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.http2requestBody.Read
+      #60: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.http2requestBody.Read
+      #61: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2responseWriter.Write
+      #62: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.http2responseWriter.Write
+      #63: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader
+      #64: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.http2responseWriter.WriteHeader
+      #65: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.http2responseWriter.WriteString
+      #66: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.http2responseWriter.WriteString
+      #67: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2writeData.String
+      #68: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls http.http2writeData.String
+      #69: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #70: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Close
+      #71: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #72: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #73: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #74: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.loggingConn.Write
+      #75: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #76: internal/pool/hub.go:84:37: pool.client.readPump calls websocket.Conn.ReadMessage, which eventually calls http.maxBytesReader.Read
+      #77: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #78: internal/store/settings.go:68:32: store.ValidateSettings calls time.LoadLocation, which eventually calls http.onceCloseListener.Close
+      #79: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #80: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which calls http.response.Hijack
+      #81: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #82: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.ReadFrom
+      #83: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #84: internal/pool/manager.go:137:33: pool.Manager.ServeWS calls websocket.Upgrader.Upgrade, which eventually calls http.response.Write
+      #85: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #86: web/server.go:342:31: web.statusRecorder.WriteHeader calls http.response.WriteHeader
+      #87: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.WriteString
+      #88: internal/config/config.go:28:19: config.Load calls godotenv.Load, which eventually calls http.response.WriteString
+
+Vulnerability #14: GO-2026-6600
+    Recognize yield as regexp preceder keyword in html/template
+  More info: https://pkg.go.dev/vuln/GO-2026-6600
+  Standard library
+    Found in: html/template@go1.26.3
+    Fixed in: html/template@go1.26.9
+    Example traces found:
+      #1: web/server.go:235:28: web.Server.notFound calls template.Template.ExecuteTemplate
+
+Vulnerability #15: GO-2026-6599
+    Reset context tracking on consecutive template expressions in html/template
+  More info: https://pkg.go.dev/vuln/GO-2026-6599
+  Standard library
+    Found in: html/template@go1.26.3
+    Fixed in: html/template@go1.26.9
+    Example traces found:
+      #1: web/server.go:235:28: web.Server.notFound calls template.Template.ExecuteTemplate
+
+Vulnerability #16: GO-2026-6091
+    Fix Javascript regexp context tracking in html/template
+  More info: https://pkg.go.dev/vuln/GO-2026-6091
+  Standard library
+    Found in: html/template@go1.26.3
+    Fixed in: html/template@go1.26.6
+    Example traces found:
+      #1: web/server.go:235:28: web.Server.notFound calls template.Template.ExecuteTemplate
+
+Vulnerability #17: GO-2026-6090
+    Limit handshake messages we are willing to accept post-handshake in
+    crypto/tls
+  More info: https://pkg.go.dev/vuln/GO-2026-6090
+  Standard library
+    Found in: crypto/tls@go1.26.3
+    Fixed in: crypto/tls@go1.26.6
+    Example traces found:
+      #1: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe, which eventually calls tls.Conn.HandshakeContext
+      #2: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls tls.Conn.Read
+
+Vulnerability #18: GO-2026-6089
+    Apply ReadHeaderTimeout when doing unencrypted HTTP/2 check in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6089
+  Standard library
+    Found in: net/http@go1.26.3
+    Fixed in: net/http@go1.26.6
+    Example traces found:
+      #1: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe
+
+Vulnerability #19: GO-2026-5972
+    Enforce maximum recursion depth in encoding/asn1
+  More info: https://pkg.go.dev/vuln/GO-2026-5972
+  Standard library
+    Found in: encoding/asn1@go1.26.3
+    Fixed in: encoding/asn1@go1.26.6
+    Example traces found:
+      #1: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls asn1.Unmarshal
+
+Vulnerability #20: GO-2026-5856
+    Invoking Encrypted Client Hello privacy leak in crypto/tls
+  More info: https://pkg.go.dev/vuln/GO-2026-5856
+  Standard library
+    Found in: crypto/tls@go1.26.3
+    Fixed in: crypto/tls@go1.26.5
+    Example traces found:
+      #1: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe, which eventually calls tls.Conn.HandshakeContext
+      #2: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls tls.Conn.Read
+
+Vulnerability #21: GO-2026-5039
+    Arbitrary inputs are included in errors without any escaping in
+    net/textproto
+  More info: https://pkg.go.dev/vuln/GO-2026-5039
+  Standard library
+    Found in: net/textproto@go1.26.3
+    Fixed in: net/textproto@go1.26.4
+    Example traces found:
+      #1: cmd/opencuotp/main.go:91:35: opencuotp.run calls http.Server.ListenAndServe, which eventually calls textproto.Reader.ReadMIMEHeader
+
+Vulnerability #22: GO-2026-5037
+    Inefficient candidate hostname parsing in crypto/x509
+  More info: https://pkg.go.dev/vuln/GO-2026-5037
+  Standard library
+    Found in: crypto/x509@go1.26.3
+    Fixed in: crypto/x509@go1.26.4
+    Example traces found:
+      #1: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls x509.Certificate.Verify
+      #2: internal/otp/otp.go:108:26: otp.SealCode calls io.ReadFull, which eventually calls x509.Certificate.VerifyHostname
+      #3: web/format.go:254:20: web.TF.TodayLabel calls fmt.Sprintf, which eventually calls x509.HostnameError.Error
+
+Your code is affected by 22 vulnerabilities from the Go standard library.
+This scan also found 10 vulnerabilities in packages you import and 1
+vulnerability in modules you require, but your code doesn't appear to call these
+vulnerabilities.
+Use '-show verbose' for more details.
+go : exit status 3
+At line:1 char:82
++ ... cuotp.txt"; go run golang.org/x/vuln/cmd/govulncheck@latest ./... 2>& ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (exit status 3:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

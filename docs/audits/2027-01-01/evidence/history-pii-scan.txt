@@ -1,0 +1,9 @@
+﻿948f20d:docs/egm/audit-brief.md: bytes=22010 tokens=6 fictitious=0 non_fictitious=6
+948f20d:docs/egm/checklist.md: bytes=16964 tokens=6 fictitious=0 non_fictitious=6
+fc36fc7:docs/egm/audit-brief.md: bytes=22107 tokens=6 fictitious=0 non_fictitious=6
+fc36fc7:docs/egm/checklist.md: bytes=19182 tokens=6 fictitious=0 non_fictitious=6
+f48e30c:docs/egm/audit-brief.md: bytes=22107 tokens=6 fictitious=6 non_fictitious=0
+f48e30c:docs/egm/checklist.md: bytes=22635 tokens=6 fictitious=6 non_fictitious=0
+HEAD:docs/egm/audit-brief.md: bytes=22107 tokens=6 fictitious=6 non_fictitious=0
+HEAD:docs/egm/checklist.md: bytes=22876 tokens=6 fictitious=6 non_fictitious=0
+7f7b2d3:.tmp/pool.test.exe: bytes=17988096 tokens=22 fictitious=21 non_fictitious=1
