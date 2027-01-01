@@ -206,9 +206,12 @@
     firmado con el mismo certificado. Redmi 8 actualizado por ADB y en línea; Redmi 15
     sigue en v1.0.3 (instalar v1.0.4 cuando se conecte por USB para actualizar el icono).
   - CI `.github/workflows/ci.yml` (Go: gofmt, vet, tests, build; Android: tests, lint,
-    release); `gradlew` ejecutable; `.tmp/pool.test.exe` fuera del repo; números reales de
+    release) verde en GitHub Actions (run `53068820654`); `gradlew` ejecutable;
+    `.tmp/pool.test.exe` fuera del repo; números reales de
     `docs/egm/audit-brief.md` y este checklist sustituidos por ficticios `+53555501xx`;
     escaneo de secretos sin coincidencias. README raíz sin tocar (otro agente).
+    El test de DST usa fechas históricas de 2024 (Cuba cambió a horario de verano
+    permanente, por lo que una fecha futura 2026 dependía de la versión de tzdata).
   - Producción: redeploy `SUCCESS`, assets `?v=20261231e`, `/healthz` con
     `online_devices: 2`, parcial de emparejamiento y «Limpieza» verificados, retención 90
     en Railway.
@@ -288,4 +291,4 @@
 | QA móvil local | 390×844 sobre `qa.db` con datos ficticios: 10 páginas sin desbordes; PRG pairing/app/delete OK; capturas `docs/egm/evidence/qa-mobile/` |
 | QA móvil producción | 390×844: login, Resumen, Métricas, Registros, Apps, Teléfonos, Ajustes, app, teléfono y log sin desbordes ni expansión de viewport |
 | Producción post-auditoría | Assets `?v=20261231e`; `/healthz` `{"online_devices":2,"status":"ok"}`; `/partials/devices/1/pairing` 200 con panel; detalle de log con «Limpieza»/`/delete` |
-| CI | `.github/workflows/ci.yml` en `main`; mismos comandos verificados en local antes de publicar |
+| CI | `.github/workflows/ci.yml` en `main`; run `53068820654` verde en GitHub Actions (Go y Android: tests, lint y build) |
